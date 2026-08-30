@@ -1,0 +1,8 @@
+codec_name=h264
+width=1280
+height=720
+pix_fmt=yuv420p
+r_frame_rate=30/1
+duration=26.866667
+size=1675900
+3e6bfc9ea3e5efa16d1271ece07225b0b46a9031e18a5632c796f547db5ad6c5  /home/yukimura/Code/uv-sunscreen-coverage-analyzer/artifacts/v5/video/lume-uv-precision-review-demo-v5.mp4

@@ -1,0 +1,6 @@
+public/wasm/*.js -whitespace linguist-generated=true
+public/wasm/*.wasm binary
+public/models/*.task binary
+*.png binary
+*.webp binary
+*.mp4 binary

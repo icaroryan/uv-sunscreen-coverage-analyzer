@@ -1,0 +1,17 @@
+node_modules/
+dist/
+.vercel/
+*.tsbuildinfo
+vite.config.js
+vite.config.d.ts
+artifacts/screenshots/
+artifacts/video/
+artifacts/v2/
+artifacts/v3/
+artifacts/v4/
+artifacts/v5/video/*
+!artifacts/v5/video/lume-uv-precision-review-demo-v5.mp4
+!artifacts/v5/video/video-info.txt
+!artifacts/v5/video/video-proof-sheet.png
+.DS_Store
+*.log
