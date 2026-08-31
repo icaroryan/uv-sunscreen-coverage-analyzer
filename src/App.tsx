@@ -168,30 +168,21 @@ function HeroPreview({ t }: { t: Dictionary }) {
       </header>
       <div className="lab-preview-stage">
         <div className="lab-preview-rail" aria-hidden="true">
-          <span className="active">UV</span>
-          <span>MAP</span>
+          <span>UV</span>
+          <span className="active">MAP</span>
           <span>REVIEW</span>
           <i />
         </div>
         <div className="preview-image">
-          <img src="/demo-uv.webp" width="800" height="1000" alt={t.sampleAlt} />
-          <div className="preview-coverage" aria-hidden="true" />
-          <svg className="preview-face-map" viewBox="0 0 400 500" preserveAspectRatio="none" aria-hidden="true">
-            <ellipse className="map-covered" cx="200" cy="252" rx="115" ry="182" />
-            <path className="map-gap" d="M200 174c-8 32-11 70-4 100 5 18 17 23 26 9 8-14 1-31-2-47-4-19 3-40-3-58-3-12-13-18-17-4Z" />
-            <path className="map-gap small" d="M286 213c10 7 14 23 10 38-3 13-10 24-18 20-10-5-7-21-3-31 4-11 1-24 11-27Z" />
-            <ellipse className="map-excluded" cx="157" cy="220" rx="35" ry="18" />
-            <ellipse className="map-excluded" cx="243" cy="220" rx="35" ry="18" />
-            <ellipse className="map-excluded" cx="200" cy="330" rx="45" ry="16" />
-          </svg>
-          <div className="preview-scan-line" aria-hidden="true" />
-          <div className="preview-image-label label-before">{t.previewOriginal}</div>
-          <div className="preview-image-label label-after"><Sparkles size={12} />{t.previewReviewed}</div>
-          <div className="precision-loupe" aria-hidden="true">
-            <div className="loupe-image" />
-            <svg viewBox="0 0 110 110"><path d="M12 75C24 44 38 27 55 26c18 0 35 17 44 49" /><circle cx="31" cy="49" r="4" /><circle cx="55" cy="33" r="4" /><circle cx="80" cy="49" r="4" /></svg>
-            <span className="loupe-brush" />
-          </div>
+          <img
+            className="preview-aligned-image"
+            src="/demo-coverage-aligned.png"
+            width="1231"
+            height="1456"
+            alt={t.sampleAlt}
+          />
+          <div className="preview-image-label label-before"><Sparkles size={12} />{t.previewReviewed}</div>
+          <div className="preview-image-label label-after">{t.previewOriginal}</div>
         </div>
       </div>
       <div className="lab-preview-states" role="list">

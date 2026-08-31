@@ -7,13 +7,13 @@ This proof set documents the homepage redesign, dynamic edge controls, zoom/pan 
 - `video/lume-uv-precision-review-demo-v5.mp4`
 - 26.87 seconds, H.264, 1280 × 720, 30 fps, `yuv420p`, fast-start MP4.
 - Sequence: research homepage → Portuguese mobile homepage → add an edge control → move locally and zoom/pan → reviewer-confirmed coverage → explicit glare exclusion → full-viewport zoom → Portuguese mobile correction → contact sheet → automated verification.
-- SHA-256: `3e6bfc9ea3e5efa16d1271ece07225b0b46a9031e18a5632c796f547db5ad6c5`.
+- SHA-256: `64877a1965323e8c410445adfa5dc4ec6a6f71058e4c00beca2c37b1760b597c`.
 - `video/video-proof-sheet.png` contains eight inspected, non-transition timestamps.
 - `make-proof.sh` reproducibly rebuilds the captioned slides, contact sheet, MP4, inspection frames, metadata, and checksum.
 
 ## Browser screenshots
 
-- `screenshots/01-home-desktop-en.png` — redesigned English desktop homepage with the Optical Workbench preview and capability facts.
+- `screenshots/01-home-desktop-en.png` — redesigned English desktop homepage with a single-source, geometrically aligned UV/map comparison.
 - `screenshots/02-home-method-en.png` — method and research-safety content below the fold.
 - `screenshots/03-boundary-baseline-en.png` — baseline reviewer boundary before a new control is added.
 - `screenshots/04-added-edge-control-en.png` — Ctrl/Cmd edge insertion increases visible controls from 25 to 26 without initially changing the contour or mask.
@@ -22,16 +22,18 @@ This proof set documents the homepage redesign, dynamic edge controls, zoom/pan 
 - `screenshots/07-reviewed-coverage-en.png` — accepted facial ROI and unlocked coverage review.
 - `screenshots/08-glare-assist-en.png` — explicit reviewer action excludes 4,704 likely-glare pixels instead of labelling them covered.
 - `screenshots/09-8x-one-pixel-en.png` — 8× pixel view and exact 1 px brush control.
-- `screenshots/10-home-mobile-pt.png` — Portuguese homepage at a 390 × 844 phone viewport.
+- `screenshots/10-home-mobile-pt.png` — Portuguese homepage at a phone viewport; the comparison preserves its portrait aspect ratio on small screens.
 - `screenshots/11-boundary-mobile-pt.png` — Portuguese touch boundary workflow.
 - `screenshots/12-added-control-mobile-pt.png` — persistent touch add-point mode with a promoted local edge control.
 - `screenshots/13-precision-mobile-pt.png` — 2.46× mobile editor with the 1 px numeric brush setting.
 - `screenshots/14-one-pixel-edit-mobile-pt.png` — a real 1 px paint action with live crosshair and enabled Undo.
-- `screenshots/15-proof-contact-sheet.png` — six-state visual summary; SHA-256 `6b2fc29cadc9c2c262c98ed0ec1311d8505349e3777155730f64cf1d652ec99e`.
+- `screenshots/15-proof-contact-sheet.png` — six-state visual summary; SHA-256 `6dcbfd50c29864c37c37e612e9c5aec15c8067965add1b3fb90988e1e1e5766b`.
 - `screenshots/16-full-viewport-zoom-en.png` — 1.82× zoom expanding across the complete dark work area rather than clipping inside the fitted-image rectangle.
 
 ## Interaction evidence
 
+- The homepage comparison now uses one aligned visual source for the portrait, facial contour, feature exclusions, reviewed map, and split line. The previous independently scaled decorative SVG overlay has been removed, eliminating geometry drift.
+- The desktop crop is centered on the complete facial contour; mobile switches to the source portrait ratio so the full boundary remains visible.
 - Adding a control promotes a hidden knot already on the selected visible-control arc. The mask and rendered contour are identical at promotion time; no random point is appended.
 - Promoted controls participate in the same independent-handle logic as the original controls. Only the selected point moves, while the adjacent curve reconnects through the shared smooth sampler.
 - Added controls can be removed with Delete/Backspace. Boundary promotion, movement, removal, reset, undo, and redo use geometry snapshots.
