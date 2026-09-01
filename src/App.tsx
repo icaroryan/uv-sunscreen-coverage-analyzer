@@ -131,9 +131,7 @@ const VALID_TYPES = ['image/jpeg', 'image/png', 'image/webp']
 function LogoMark({ compact = false }: { compact?: boolean }) {
   return (
     <span className={`logo-mark ${compact ? 'is-compact' : ''}`} aria-hidden="true">
-      <span className="logo-orbit logo-orbit-one" />
-      <span className="logo-orbit logo-orbit-two" />
-      <span className="logo-core" />
+      <img src="/lume-mark.svg" alt="" width={compact ? 28 : 36} height={compact ? 28 : 36} />
     </span>
   )
 }
