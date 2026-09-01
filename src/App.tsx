@@ -127,6 +127,17 @@ interface AppFailure {
 
 const MAX_FILE_SIZE = 15 * 1024 * 1024
 const VALID_TYPES = ['image/jpeg', 'image/png', 'image/webp']
+export const LANGUAGE_STORAGE_KEY = 'lume-uv-language'
+
+function preferredLanguage(): Language {
+  try {
+    const saved = window.localStorage.getItem(LANGUAGE_STORAGE_KEY)
+    if (saved === 'en' || saved === 'pt') return saved
+  } catch {
+    // Storage can be unavailable in strict privacy modes; browser locale is a safe fallback.
+  }
+  return navigator.language.toLowerCase().startsWith('pt') ? 'pt' : 'en'
+}
 
 function LogoMark({ compact = false }: { compact?: boolean }) {
   return (
@@ -2231,7 +2242,7 @@ function PersistentErrorModal({
 }
 
 export default function App() {
-  const [language, setLanguage] = useState<Language>('en')
+  const [language, setLanguage] = useState<Language>(preferredLanguage)
   const [screen, setScreen] = useState<Screen>('home')
   const [photo, setPhoto] = useState<PhotoSource | null>(null)
   const [progressStep, setProgressStep] = useState(0)
@@ -2242,6 +2253,12 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.lang = language === 'pt' ? 'pt-BR' : 'en'
+    document.documentElement.translate = false
+    try {
+      window.localStorage.setItem(LANGUAGE_STORAGE_KEY, language)
+    } catch {
+      // The selected language still works for this session when storage is blocked.
+    }
   }, [language])
 
   useEffect(() => {
