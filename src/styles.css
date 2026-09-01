@@ -1568,14 +1568,14 @@ a {
 
 .contour-handle-group .contour-handle {
   pointer-events: none;
-  transition: r 140ms ease, stroke-width 140ms ease, filter 140ms ease;
+  transition: fill 120ms ease, stroke 120ms ease, stroke-width 120ms ease, filter 120ms ease;
 }
 
 .contour-handle-hit {
   vector-effect: non-scaling-stroke;
   fill: transparent;
   stroke: transparent;
-  stroke-width: 28px;
+  stroke-width: 12px;
   pointer-events: all;
   cursor: grab;
   touch-action: none;
@@ -1586,10 +1586,11 @@ a {
 
 .contour-handle-group:hover .contour-handle,
 .contour-handle-group:focus-within .contour-handle {
-  stroke-width: 3;
+  fill: rgba(255, 255, 255, .04);
+  stroke-width: 2;
   filter:
-    drop-shadow(0 0 2px rgba(255, 255, 255, .9))
-    drop-shadow(0 0 6px rgba(125, 235, 214, .78));
+    drop-shadow(0 0 1px rgba(255, 255, 255, .9))
+    drop-shadow(0 0 4px rgba(125, 235, 214, .7));
 }
 
 .contour-handle-group:focus-within .contour-handle {
@@ -1597,23 +1598,39 @@ a {
 }
 
 .contour-handle-group.is-active .contour-handle-hit {
-  fill: rgba(125, 235, 214, .12);
-  stroke: rgba(125, 235, 214, .38);
-  stroke-width: 4px;
+  fill: transparent;
+  stroke: transparent;
 }
 
 .contour-handle-group.is-active .contour-handle {
-  fill: #7debd6;
+  fill: transparent;
   stroke: #fff;
-  stroke-width: 3.5;
+  stroke-width: 2.25;
   filter:
-    drop-shadow(0 0 2px rgba(255, 255, 255, .95))
-    drop-shadow(0 0 8px rgba(125, 235, 214, .9));
+    drop-shadow(0 0 1px rgba(255, 255, 255, .9))
+    drop-shadow(0 0 4px rgba(125, 235, 214, .82));
 }
 
 .contour-handle-group.is-review-control .contour-handle {
-  fill: #9bf2e1;
-  stroke: #2d294f;
+  fill: rgba(155, 242, 225, .1);
+  stroke: #74ead4;
+}
+
+.contour-precision-guide {
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+  fill: none;
+  stroke: #fff;
+  stroke-width: 1;
+  stroke-linecap: round;
+  opacity: 0;
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, .9));
+  transition: opacity 120ms ease;
+}
+
+.contour-handle-group.is-active .contour-precision-guide,
+.contour-handle-group:focus-within .contour-precision-guide {
+  opacity: .95;
 }
 
 .contour-ghost {
@@ -1647,18 +1664,28 @@ a {
 
 .contour-handle {
   vector-effect: non-scaling-stroke;
-  fill: #fffaf0;
+  fill: rgba(255, 250, 240, .1);
   stroke: #4d48a5;
-  stroke-width: 2;
+  stroke-width: 1.6;
   cursor: grab;
   filter: drop-shadow(0 2px 3px rgba(0, 0, 0, .48));
 }
 
 .contour-handle:active { cursor: grabbing; }
 
-.handle-feature {
-  fill: #ffd39b;
-  stroke: #7a4b21;
+.handle-feature .contour-handle {
+  fill: rgba(255, 211, 155, .08);
+  stroke: #ffd39b;
+}
+
+.handle-feature.is-active .contour-handle,
+.handle-feature:focus-within .contour-handle {
+  fill: transparent;
+  stroke: #fff6df;
+}
+
+@media (pointer: coarse) {
+  .contour-handle-hit { stroke-width: 20px; }
 }
 
 .feature-contour.custom-exclusion {

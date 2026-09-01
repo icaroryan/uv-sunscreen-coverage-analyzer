@@ -418,6 +418,7 @@ const cloneGeometry = (geometry: FaceGeometry) => ({
 function ContourLayer({
   width,
   height,
+  zoom,
   geometry,
   candidates,
   selectedFaceIndex,
@@ -437,6 +438,7 @@ function ContourLayer({
 }: {
   width: number
   height: number
+  zoom: number
   geometry: FaceGeometry | null
   candidates: FaceGeometry[]
   selectedFaceIndex: number | null
@@ -460,6 +462,7 @@ function ContourLayer({
     points: FaceGeometry['faceOval']
   } | null>(null)
   const [draftExclusion, setDraftExclusion] = useState<FaceGeometry['faceOval']>([])
+  const [selectedHandle, setSelectedHandle] = useState<{ contour: EditableContourKey; index: number } | null>(null)
   const dragRef = useRef<{
     contour: EditableContourKey
     index: number
@@ -568,6 +571,7 @@ function ContourLayer({
     if (!point || !geometry) return
     event.preventDefault()
     event.stopPropagation()
+    setSelectedHandle({ contour, index })
     svgRef.current?.setPointerCapture(event.pointerId)
     dragRef.current = {
       contour,
@@ -588,6 +592,7 @@ function ContourLayer({
   const nudgeHandle = (contour: EditableContourKey, index: number, event: ReactKeyboardEvent<SVGGElement>) => {
     if ((event.key === 'Delete' || event.key === 'Backspace') && geometry) {
       event.preventDefault()
+      setSelectedHandle(null)
       onBeginEdit()
       onGeometry(removeContourPoint(geometry, contour, index))
       onCommit()
@@ -669,7 +674,10 @@ function ContourLayer({
   }
 
   useEffect(() => {
-    if (!editing) setDraftExclusion([])
+    if (!editing) {
+      setDraftExclusion([])
+      setSelectedHandle(null)
+    }
   }, [editing])
 
   useEffect(() => {
@@ -752,9 +760,15 @@ function ContourLayer({
           {editing && contours.flatMap((contour) => {
             const points = contourPoints(geometry, contour)
             const controls = contourControlIndices(points, contour)
+            const featureHandle = contour !== 'faceOval'
+            const safeZoom = Math.max(1, zoom)
+            const visualRadius = (featureHandle ? 3.25 : 4.25) / safeZoom
+            const hitRadius = (featureHandle ? 7 : 9) / safeZoom
+            const guideInner = 2.1 / safeZoom
+            const guideOuter = (featureHandle ? 6.25 : 7.25) / safeZoom
             return points.map((point, index) => controls.includes(index) && (
               <g
-                className={`contour-handle-group ${contour === 'faceOval' ? 'handle-faceOval' : 'handle-feature'} ${point.reviewControl ? 'is-review-control' : ''} ${dragVisual?.contour === contour && dragVisual.index === index ? 'is-active' : ''}`}
+                className={`contour-handle-group ${contour === 'faceOval' ? 'handle-faceOval' : 'handle-feature'} ${point.reviewControl ? 'is-review-control' : ''} ${(dragVisual?.contour === contour && dragVisual.index === index) || (selectedHandle?.contour === contour && selectedHandle.index === index) ? 'is-active' : ''}`}
                 key={`${contour}-${index}`}
                 role="button"
                 tabIndex={0}
@@ -768,13 +782,17 @@ function ContourLayer({
                   className="contour-handle-hit"
                   cx={point.x * width}
                   cy={point.y * height}
-                  r={Math.max(5, Math.min(width, height) * 0.009)}
+                  r={hitRadius}
                 />
                 <circle
                   className="contour-handle"
                   cx={point.x * width}
                   cy={point.y * height}
-                  r={Math.max(4, Math.min(width, height) * 0.007)}
+                  r={visualRadius}
+                />
+                <path
+                  className="contour-precision-guide"
+                  d={`M ${point.x * width - guideOuter} ${point.y * height} H ${point.x * width - guideInner} M ${point.x * width + guideInner} ${point.y * height} H ${point.x * width + guideOuter} M ${point.x * width} ${point.y * height - guideOuter} V ${point.y * height - guideInner} M ${point.x * width} ${point.y * height + guideInner} V ${point.y * height + guideOuter}`}
                 />
               </g>
             ))
@@ -1648,6 +1666,7 @@ function AnalysisStage({
               <ContourLayer
                 width={imageDimensions.width}
                 height={imageDimensions.height}
+                zoom={viewTransform.zoom}
                 geometry={geometry}
                 candidates={candidates}
                 selectedFaceIndex={selectedFaceIndex}
