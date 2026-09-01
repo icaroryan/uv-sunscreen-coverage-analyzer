@@ -82,12 +82,55 @@ function averageY(points: NormalizedLandmark[], indexes: number[]) {
   return indexes.reduce((sum, index) => sum + points[index].y, 0) / indexes.length
 }
 
+function contourFromIndexes(landmarks: NormalizedLandmark[], indexes: number[]) {
+  return indexes.map((index) => ({
+    x: landmarks[index].x,
+    y: landmarks[index].y,
+    z: landmarks[index].z,
+  }))
+}
+
+function ellipseBetween(
+  landmarks: NormalizedLandmark[],
+  startIndex: number,
+  endIndex: number,
+  fallbackScale: number,
+) {
+  const start = landmarks[startIndex]
+  const end = landmarks[endIndex]
+  const dx = end.x - start.x
+  const dy = end.y - start.y
+  const length = Math.max(fallbackScale, Math.hypot(dx, dy))
+  const unitX = dx / Math.max(Number.EPSILON, Math.hypot(dx, dy))
+  const unitY = dy / Math.max(Number.EPSILON, Math.hypot(dx, dy))
+  const centerX = (start.x + end.x) / 2
+  const centerY = (start.y + end.y) / 2
+  return Array.from({ length: 12 }, (_, index) => {
+    const angle = -Math.PI / 2 + index / 12 * Math.PI * 2
+    const along = Math.cos(angle) * length * 0.62
+    const across = Math.sin(angle) * length * 0.3
+    return {
+      x: centerX + along * unitX - across * unitY,
+      y: centerY + along * unitY + across * unitX,
+      z: (start.z + end.z) / 2,
+    }
+  })
+}
+
 function geometryFromLandmarks(landmarks: NormalizedLandmark[], pass: 'raw' | 'contrast'): FaceGeometry {
   const faceOval = largestContour(landmarks, FaceLandmarker.FACE_LANDMARKS_FACE_OVAL)
   const leftEye = largestContour(landmarks, FaceLandmarker.FACE_LANDMARKS_LEFT_EYE)
   const rightEye = largestContour(landmarks, FaceLandmarker.FACE_LANDMARKS_RIGHT_EYE)
   const lips = largestContour(landmarks, FaceLandmarker.FACE_LANDMARKS_LIPS)
   const eyeSpan = Math.abs(landmarks[263].x - landmarks[33].x)
+  // MediaPipe exposes each eyebrow as two open chains. Joining the upper chain
+  // to the reversed lower chain produces a closed, filled exclusion region.
+  const leftEyebrow = contourFromIndexes(landmarks, [276, 283, 282, 295, 285, 336, 296, 334, 293, 300])
+  const rightEyebrow = contourFromIndexes(landmarks, [46, 53, 52, 65, 55, 107, 66, 105, 63, 70])
+  // The nostril openings lie between the paired lower-nose landmarks. Small
+  // oriented ellipses follow the detected nose roll instead of using a line.
+  const leftNostril = ellipseBetween(landmarks, 326, 327, eyeSpan * 0.018)
+  const rightNostril = ellipseBetween(landmarks, 98, 97, eyeSpan * 0.018)
   const draft = {
     source: 'mediapipe' as const,
     pass,
@@ -95,6 +138,11 @@ function geometryFromLandmarks(landmarks: NormalizedLandmark[], pass: 'raw' | 'c
     leftEye,
     rightEye,
     lips,
+    leftEyebrow,
+    rightEyebrow,
+    leftNostril,
+    rightNostril,
+    customExclusions: [],
     anchors: {
       centerX: landmarks[1].x,
       browY: averageY(landmarks, [46, 53, 52, 65, 55, 285, 295, 282, 283, 276]) + 0.01,

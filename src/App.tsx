@@ -5,6 +5,7 @@ import {
   ChevronRight,
   CircleAlert,
   CircleCheck,
+  Copy,
   Download,
   Eraser,
   Eye,
@@ -53,16 +54,21 @@ import {
 } from './lib/analysis'
 import {
   ContourKey,
+  EditableContourKey,
   FaceGeometry,
+  addCustomExclusion,
   contourControlIndices,
+  contourPoints,
   createFaceMasks,
   createManualGeometry,
-  demoteContourHandle,
+  editableContourKeys,
   extendForehead,
+  insertContourPoint,
   moveContourHandle,
   nearestPromotableContourPoint,
   polygonBounds,
   promoteContourHandle,
+  removeContourPoint,
   sampleSmoothContour,
   scaleFaceBoundary,
   smoothFaceBoundary,
@@ -101,7 +107,7 @@ interface GeometryReviewMeta {
   runtime: string
   analysisWidth: number
   analysisHeight: number
-  addedReviewControls: Record<ContourKey, number>
+  addedReviewControls: Record<string, number>
 }
 
 interface PhotoSource {
@@ -109,6 +115,14 @@ interface PhotoSource {
   name: string
   isDemo: boolean
   objectUrl?: string
+  mimeType?: string
+  size?: number
+}
+
+interface AppFailure {
+  stage: string
+  technicalMessage: string
+  details: Record<string, string | number | boolean | null>
 }
 
 const MAX_FILE_SIZE = 15 * 1024 * 1024
@@ -391,6 +405,14 @@ const cloneGeometry = (geometry: FaceGeometry) => ({
   leftEye: geometry.leftEye.map((point) => ({ ...point })),
   rightEye: geometry.rightEye.map((point) => ({ ...point })),
   lips: geometry.lips.map((point) => ({ ...point })),
+  leftEyebrow: geometry.leftEyebrow.map((point) => ({ ...point })),
+  rightEyebrow: geometry.rightEyebrow.map((point) => ({ ...point })),
+  leftNostril: geometry.leftNostril.map((point) => ({ ...point })),
+  rightNostril: geometry.rightNostril.map((point) => ({ ...point })),
+  customExclusions: geometry.customExclusions.map((exclusion) => ({
+    ...exclusion,
+    points: exclusion.points.map((point) => ({ ...point })),
+  })),
   anchors: { ...geometry.anchors },
   quality: { ...geometry.quality, issues: [...geometry.quality.issues] },
 })
@@ -412,6 +434,8 @@ function ContourLayer({
   contourLabels,
   pointKeyboardHint,
   removePointLabel,
+  draftExclusionHint,
+  customExclusionLabel,
 }: {
   width: number
   height: number
@@ -429,14 +453,17 @@ function ContourLayer({
   contourLabels: Record<ContourKey, string>
   pointKeyboardHint: string
   removePointLabel: string
+  draftExclusionHint: string
+  customExclusionLabel: string
 }) {
   const [dragVisual, setDragVisual] = useState<{
-    contour: ContourKey
+    contour: EditableContourKey
     index: number
     points: FaceGeometry['faceOval']
   } | null>(null)
+  const [draftExclusion, setDraftExclusion] = useState<FaceGeometry['faceOval']>([])
   const dragRef = useRef<{
-    contour: ContourKey
+    contour: EditableContourKey
     index: number
     pointerId: number
     startX: number
@@ -444,6 +471,12 @@ function ContourLayer({
     origin: FaceGeometry
     moved: boolean
   } | null>(null)
+  const smartGestureRef = useRef<{
+    pointerId: number
+    points: FaceGeometry['faceOval']
+    moved: boolean
+  } | null>(null)
+  const exclusionIdRef = useRef(0)
   const svgRef = useRef<SVGSVGElement>(null)
   const path = (points: FaceGeometry['faceOval']) => points.length
     ? `M ${sampleSmoothContour(points).map((point) => `${point.x * width} ${point.y * height}`).join(' L ')} Z`
@@ -455,6 +488,47 @@ function ContourLayer({
       x: Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)),
       y: Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)),
     }
+  }
+
+  const contourLabel = (contour: EditableContourKey) => contour.startsWith('custom:')
+    ? customExclusionLabel
+    : contourLabels[contour as ContourKey]
+
+  const finishDraftExclusion = (points = draftExclusion) => {
+    if (!geometry || points.length < 3) return
+    exclusionIdRef.current += 1
+    const id = `review-${exclusionIdRef.current}`
+    onBeginEdit()
+    onGeometry(addCustomExclusion(geometry, id, points))
+    onCommit()
+    setDraftExclusion([])
+  }
+
+  const nearestContour = (target: { x: number; y: number }) => {
+    if (!geometry) return null
+    const rect = svgRef.current?.getBoundingClientRect()
+    if (!rect) return null
+    let best: { contour: EditableContourKey; distance: number } | null = null
+    for (const contour of editableContourKeys(geometry)) {
+      const sampled = sampleSmoothContour(contourPoints(geometry, contour))
+      for (const point of sampled) {
+        const distance = Math.hypot((point.x - target.x) * rect.width, (point.y - target.y) * rect.height)
+        if (!best || distance < best.distance) best = { contour, distance }
+      }
+    }
+    return best
+  }
+
+  const addControlAt = (contour: EditableContourKey, point: { x: number; y: number }) => {
+    if (!geometry) return
+    const points = contourPoints(geometry, contour)
+    const index = nearestPromotableContourPoint(points, contour, point, width / Math.max(1, height))
+    const next = index === null
+      ? insertContourPoint(geometry, contour, point, width / Math.max(1, height))
+      : promoteContourHandle(geometry, contour, index)
+    onBeginEdit()
+    onGeometry(next)
+    onCommit()
   }
 
   const moveHandle = (event: ReactPointerEvent<SVGSVGElement>) => {
@@ -488,7 +562,7 @@ function ContourLayer({
   }
 
   const startDrag = (
-    contour: ContourKey,
+    contour: EditableContourKey,
     index: number,
     event: ReactPointerEvent<SVGElement>,
   ) => {
@@ -509,15 +583,15 @@ function ContourLayer({
     setDragVisual({
       contour,
       index,
-      points: geometry[contour].map((sourcePoint) => ({ ...sourcePoint })),
+      points: contourPoints(geometry, contour).map((sourcePoint) => ({ ...sourcePoint })),
     })
   }
 
-  const nudgeHandle = (contour: ContourKey, index: number, event: ReactKeyboardEvent<SVGGElement>) => {
-    if ((event.key === 'Delete' || event.key === 'Backspace') && geometry?.[contour][index]?.reviewControl) {
+  const nudgeHandle = (contour: EditableContourKey, index: number, event: ReactKeyboardEvent<SVGGElement>) => {
+    if ((event.key === 'Delete' || event.key === 'Backspace') && geometry) {
       event.preventDefault()
       onBeginEdit()
-      onGeometry(demoteContourHandle(geometry, contour, index))
+      onGeometry(removeContourPoint(geometry, contour, index))
       onCommit()
       return
     }
@@ -543,24 +617,79 @@ function ContourLayer({
     onCommit()
   }
 
-  const addControlPoint = (contour: ContourKey, event: ReactPointerEvent<SVGPathElement>) => {
-    if ((!addPointMode && !event.ctrlKey && !event.metaKey) || !geometry) return
+  const startSmartGesture = (event: ReactPointerEvent<SVGSVGElement>) => {
+    if ((!addPointMode && !event.ctrlKey && !event.metaKey) || !editing || !geometry || dragRef.current) return
     const point = toNormalized(event)
     if (!point) return
     event.preventDefault()
     event.stopPropagation()
-    const index = nearestPromotableContourPoint(
-      geometry[contour],
-      contour,
-      point,
-      width / Math.max(1, height),
-    )
-    if (index === null) return
-    const next = promoteContourHandle(geometry, contour, index)
-    onBeginEdit()
-    onGeometry(next)
-    onCommit()
+    const rect = svgRef.current?.getBoundingClientRect()
+    if (!rect) return
+
+    if (draftExclusion.length >= 3) {
+      const first = draftExclusion[0]
+      if (Math.hypot((first.x - point.x) * rect.width, (first.y - point.y) * rect.height) <= 16) {
+        finishDraftExclusion()
+        return
+      }
+    }
+
+    if (!draftExclusion.length) {
+      const nearest = nearestContour(point)
+      if (nearest && nearest.distance <= 18) {
+        addControlAt(nearest.contour, point)
+        return
+      }
+    }
+
+    const points = [...draftExclusion, point]
+    smartGestureRef.current = { pointerId: event.pointerId, points, moved: false }
+    setDraftExclusion(points)
+    svgRef.current?.setPointerCapture(event.pointerId)
   }
+
+  const moveSmartGesture = (event: ReactPointerEvent<SVGSVGElement>) => {
+    const gesture = smartGestureRef.current
+    const point = toNormalized(event)
+    const rect = svgRef.current?.getBoundingClientRect()
+    if (!gesture || gesture.pointerId !== event.pointerId || !point || !rect) return false
+    const last = gesture.points[gesture.points.length - 1]
+    const distance = Math.hypot((last.x - point.x) * rect.width, (last.y - point.y) * rect.height)
+    if (distance < 6) return true
+    gesture.moved = true
+    gesture.points = [...gesture.points, point]
+    setDraftExclusion(gesture.points)
+    return true
+  }
+
+  const finishSmartGesture = (event: ReactPointerEvent<SVGSVGElement>) => {
+    const gesture = smartGestureRef.current
+    if (!gesture || gesture.pointerId !== event.pointerId) return false
+    smartGestureRef.current = null
+    if (gesture.moved && gesture.points.length >= 3) finishDraftExclusion(gesture.points)
+    return true
+  }
+
+  useEffect(() => {
+    if (!editing) setDraftExclusion([])
+  }, [editing])
+
+  useEffect(() => {
+    if (!draftExclusion.length) return
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Enter' && draftExclusion.length >= 3) {
+        event.preventDefault()
+        finishDraftExclusion()
+      } else if (event.key === 'Escape') {
+        setDraftExclusion([])
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  })
+
+  const contours = geometry ? editableContourKeys(geometry) : []
+  const featureContours = contours.filter((contour) => contour !== 'faceOval')
 
   return (
     <svg
@@ -568,10 +697,11 @@ function ContourLayer({
       className={`contour-layer ${editing ? 'is-editing' : ''} ${addPointMode ? 'is-adding-points' : ''} ${selectedFaceIndex === null ? 'is-selecting' : ''}`}
       viewBox={`0 0 ${width} ${height}`}
       preserveAspectRatio="none"
-      onPointerMove={moveHandle}
-      onPointerUp={finishHandle}
-      onPointerCancel={finishHandle}
-      onLostPointerCapture={finishHandle}
+      onPointerDown={startSmartGesture}
+      onPointerMove={(event) => { if (!moveSmartGesture(event)) moveHandle(event) }}
+      onPointerUp={(event) => { if (!finishSmartGesture(event)) finishHandle(event) }}
+      onPointerCancel={(event) => { if (!finishSmartGesture(event)) finishHandle(event) }}
+      onLostPointerCapture={(event) => { if (!finishSmartGesture(event)) finishHandle(event) }}
       aria-label={editing ? adjustPointLabel : selectFaceLabel}
     >
       {selectedFaceIndex === null && candidates.map((candidate, index) => {
@@ -599,29 +729,39 @@ function ContourLayer({
       })}
       {geometry && selectedFaceIndex !== null && (
         <>
+          {editing && <rect className="contour-smart-surface" x="0" y="0" width={width} height={height} />}
           {editing && dragVisual && <path className="contour-ghost" d={path(dragVisual.points)} />}
           <path className="face-contour" d={path(geometry.faceOval)} />
-          <path className="feature-contour" d={path(geometry.leftEye)} />
-          <path className="feature-contour" d={path(geometry.rightEye)} />
-          <path className="feature-contour" d={path(geometry.lips)} />
-          {editing && (['faceOval', 'leftEye', 'rightEye', 'lips'] as ContourKey[]).map((contour) => (
+          {featureContours.map((contour) => (
+            <path className={`feature-contour ${contour.startsWith('custom:') ? 'custom-exclusion' : ''}`} d={path(contourPoints(geometry, contour))} key={`feature-${contour}`} />
+          ))}
+          {editing && contours.map((contour) => (
             <path
               className={`contour-add-hit ${addPointMode ? 'is-active' : ''}`}
-              d={path(geometry[contour])}
+              d={path(contourPoints(geometry, contour))}
               key={`add-${contour}`}
-              onPointerDown={(event) => addControlPoint(contour, event)}
             />
           ))}
-          {editing && (['faceOval', 'leftEye', 'rightEye', 'lips'] as ContourKey[]).flatMap((contour) => {
-            const controls = contourControlIndices(geometry[contour], contour)
-            return geometry[contour].map((point, index) => controls.includes(index) && (
+          {editing && draftExclusion.length > 0 && (
+            <g className="draft-exclusion" aria-label={draftExclusionHint}>
+              <polyline points={draftExclusion.map((point) => `${point.x * width},${point.y * height}`).join(' ')} />
+              {draftExclusion.map((point, index) => (
+                <circle className={index === 0 ? 'draft-start' : ''} cx={point.x * width} cy={point.y * height} r={index === 0 ? 7 : 4} key={`draft-${index}`} />
+              ))}
+              <text x={draftExclusion[draftExclusion.length - 1].x * width + 10} y={draftExclusion[draftExclusion.length - 1].y * height - 10}>{draftExclusionHint}</text>
+            </g>
+          )}
+          {editing && contours.flatMap((contour) => {
+            const points = contourPoints(geometry, contour)
+            const controls = contourControlIndices(points, contour)
+            return points.map((point, index) => controls.includes(index) && (
               <g
-                className={`contour-handle-group handle-${contour} ${point.reviewControl ? 'is-review-control' : ''} ${dragVisual?.contour === contour && dragVisual.index === index ? 'is-active' : ''}`}
+                className={`contour-handle-group ${contour === 'faceOval' ? 'handle-faceOval' : 'handle-feature'} ${point.reviewControl ? 'is-review-control' : ''} ${dragVisual?.contour === contour && dragVisual.index === index ? 'is-active' : ''}`}
                 key={`${contour}-${index}`}
                 role="button"
                 tabIndex={0}
-                aria-label={`${adjustPointLabel}: ${contourLabels[contour]} ${controls.indexOf(index) + 1} / ${controls.length}`}
-                aria-description={`${pointKeyboardHint}${point.reviewControl ? ` ${removePointLabel}` : ''}`}
+                aria-label={`${adjustPointLabel}: ${contourLabel(contour)} ${controls.indexOf(index) + 1} / ${controls.length}`}
+                aria-description={`${pointKeyboardHint} ${removePointLabel}`}
                 aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight Shift+ArrowUp Shift+ArrowDown Shift+ArrowLeft Shift+ArrowRight Delete Backspace"
                 onPointerDown={(event) => startDrag(contour, index, event)}
                 onKeyDown={(event) => nudgeHandle(contour, index, event)}
@@ -660,6 +800,7 @@ interface AnalysisStageProps {
   brushSize: number
   onBrushSize: (value: number) => void
   onReviewState: (ready: boolean, meta: GeometryReviewMeta | null) => void
+  onFailure: (failure: AppFailure) => void
 }
 
 function AnalysisStage({
@@ -675,6 +816,7 @@ function AnalysisStage({
   brushSize,
   onBrushSize,
   onReviewState,
+  onFailure,
 }: AnalysisStageProps) {
   const canvasStackRef = useRef<HTMLDivElement>(null)
   const canvasContentRef = useRef<HTMLDivElement>(null)
@@ -723,9 +865,9 @@ function AnalysisStage({
 
   const renderOverlay = useCallback((result: AnalysisResult) => {
     const canvas = overlayCanvasRef.current
-    if (!canvas) return
+    if (!canvas) throw new Error('Overlay canvas was not available')
     const context = canvas.getContext('2d')
-    if (!context) return
+    if (!context) throw new Error('The browser could not create the overlay canvas context')
     context.clearRect(0, 0, canvas.width, canvas.height)
     context.putImageData(createOverlayImageData(result.classes, canvas.width, canvas.height, overlayStrength / 100), 0, 0)
   }, [overlayStrength])
@@ -734,15 +876,47 @@ function AnalysisStage({
     const imageData = imageDataRef.current
     const masks = masksRef.current
     if (!imageData || !masks) return
-    const result = analyzeImageData(imageData, sensitivity, overridesRef.current ?? undefined, masks)
-    analysisRef.current = result
-    renderOverlay(result)
-    if (acceptedRef.current) onMetrics(result.metrics, result.threshold)
-    else onMetrics(emptyMetrics, 0)
-  }, [onMetrics, renderOverlay, sensitivity])
+    try {
+      const result = analyzeImageData(imageData, sensitivity, overridesRef.current ?? undefined, masks)
+      analysisRef.current = result
+      renderOverlay(result)
+      if (acceptedRef.current) onMetrics(result.metrics, result.threshold)
+      else onMetrics(emptyMetrics, 0)
+    } catch (cause) {
+      onFailure({
+        stage: 'analysis-recalculation',
+        technicalMessage: cause instanceof Error ? cause.message : String(cause),
+        details: {
+          fileName: photo.name,
+          width: imageData.width,
+          height: imageData.height,
+          sensitivity,
+          userAgent: navigator.userAgent,
+        },
+      })
+    }
+  }, [onFailure, onMetrics, photo.name, renderOverlay, sensitivity])
 
   useEffect(() => {
     let cancelled = false
+    const fail = (stage: string, cause: unknown, details: Record<string, string | number | boolean | null> = {}) => {
+      if (cancelled) return
+      const technicalMessage = cause instanceof Error ? cause.message : String(cause)
+      console.error(`[${stage}]`, cause)
+      setImageReady(false)
+      onFailure({
+        stage,
+        technicalMessage,
+        details: {
+          fileName: photo.name,
+          mimeType: photo.mimeType ?? (photo.isDemo ? 'image/webp' : 'unknown'),
+          fileSize: photo.size ?? null,
+          objectUrl: Boolean(photo.objectUrl),
+          userAgent: navigator.userAgent,
+          ...details,
+        },
+      })
+    }
     setImageReady(false)
     setDetectionStatus('loading')
     setCandidates([])
@@ -768,20 +942,37 @@ function AnalysisStage({
     const image = new Image()
     image.onload = async () => {
       if (cancelled) return
+      try {
+      if (!image.naturalWidth || !image.naturalHeight) {
+        fail('workspace-image-dimensions', new Error('Decoded image has zero width or height'))
+        return
+      }
       const maxSide = 1400
       const scale = Math.min(1, maxSide / Math.max(image.naturalWidth, image.naturalHeight))
       const width = Math.round(image.naturalWidth * scale)
       const height = Math.round(image.naturalHeight * scale)
       const baseCanvas = baseCanvasRef.current
       const overlayCanvas = overlayCanvasRef.current
-      if (!baseCanvas || !overlayCanvas) return
+      if (!baseCanvas || !overlayCanvas) {
+        fail('workspace-canvas-mount', new Error('Analysis canvases were not available'))
+        return
+      }
       baseCanvas.width = overlayCanvas.width = width
       baseCanvas.height = overlayCanvas.height = height
       setImageDimensions({ width, height })
       const context = baseCanvas.getContext('2d', { willReadFrequently: true })
-      if (!context) return
-      context.drawImage(image, 0, 0, width, height)
-      const imageData = context.getImageData(0, 0, width, height)
+      if (!context) {
+        fail('workspace-canvas-context', new Error('The browser could not create a 2D canvas context'), { width, height })
+        return
+      }
+      let imageData: ImageData
+      try {
+        context.drawImage(image, 0, 0, width, height)
+        imageData = context.getImageData(0, 0, width, height)
+      } catch (cause) {
+        fail('workspace-pixel-read', cause, { width, height })
+        return
+      }
       imageDataRef.current = imageData
       overridesRef.current = new Int8Array(width * height).fill(-1)
       historyRef.current = []
@@ -825,9 +1016,15 @@ function AnalysisStage({
         setEditingBoundary(true)
       }
       setImageReady(true)
+      } catch (cause) {
+        fail('workspace-initialization', cause, {
+          naturalWidth: image.naturalWidth,
+          naturalHeight: image.naturalHeight,
+        })
+      }
     }
     image.onerror = () => {
-      if (!cancelled) setImageReady(false)
+      fail('workspace-image-load', new Error('The selected image URL could not be decoded in the workspace'))
     }
     image.src = photo.url
     return () => {
@@ -835,7 +1032,7 @@ function AnalysisStage({
       image.onload = null
       image.onerror = null
     }
-  }, [photo.url, onReviewState])
+  }, [onFailure, photo.isDemo, photo.mimeType, photo.name, photo.objectUrl, photo.size, photo.url, onReviewState])
 
   useEffect(() => {
     const stack = canvasStackRef.current
@@ -992,11 +1189,11 @@ function AnalysisStage({
       analysisWidth: imageDimensions.width,
       analysisHeight: imageDimensions.height,
       addedReviewControls: Object.fromEntries(
-        (['faceOval', 'leftEye', 'rightEye', 'lips'] as ContourKey[]).map((contour) => [
+        editableContourKeys(current).map((contour) => [
           contour,
-          current[contour].filter((point) => point.reviewControl).length,
+          contourPoints(current, contour).filter((point) => point.reviewControl).length,
         ]),
-      ) as Record<ContourKey, number>,
+      ) as Record<string, number>,
     }
     onReviewState(true, meta)
     window.requestAnimationFrame(recalculate)
@@ -1469,9 +1666,15 @@ function AnalysisStage({
                   leftEye: t.contourLeftEye,
                   rightEye: t.contourRightEye,
                   lips: t.contourLips,
+                  leftEyebrow: t.contourLeftEyebrow,
+                  rightEyebrow: t.contourRightEyebrow,
+                  leftNostril: t.contourLeftNostril,
+                  rightNostril: t.contourRightNostril,
                 }}
                 pointKeyboardHint={t.pointKeyboardHint}
                 removePointLabel={t.removePointHint}
+                draftExclusionHint={t.draftExclusionHint}
+                customExclusionLabel={t.contourCustomExclusion}
               />
             )}
             {view === 'split' && (
@@ -1785,8 +1988,8 @@ function ReportDrawer({
 
   const report = {
     product: 'Lume UV',
-    version: '5.0',
-    algorithmVersion: 'landmark-mask-v5-precision-review',
+    version: '6.0',
+    algorithmVersion: 'landmark-mask-v6-filled-feature-and-custom-exclusions',
     recordedAt: recordedAt.toISOString(),
     participantId: participantId || null,
     source: photo.isDemo ? 'simulated-demo' : 'local-image',
@@ -1869,9 +2072,10 @@ interface WorkspaceProps {
   t: Dictionary
   photo: PhotoSource
   onBack: () => void
+  onFailure: (failure: AppFailure) => void
 }
 
-function Workspace({ language, onLanguage, t, photo, onBack }: WorkspaceProps) {
+function Workspace({ language, onLanguage, t, photo, onBack, onFailure }: WorkspaceProps) {
   const [view, setView] = useState<ViewMode>('coverage')
   const [tool, setTool] = useState<BrushTool>('covered')
   const [brushSize, setBrushSize] = useState(24)
@@ -1926,6 +2130,7 @@ function Workspace({ language, onLanguage, t, photo, onBack }: WorkspaceProps) {
           brushSize={brushSize}
           onBrushSize={setBrushSize}
           onReviewState={updateReviewState}
+          onFailure={onFailure}
         />
         <MetricsPanel
           metrics={metrics}
@@ -1954,13 +2159,69 @@ function Workspace({ language, onLanguage, t, photo, onBack }: WorkspaceProps) {
   )
 }
 
+function PersistentErrorModal({
+  failure,
+  t,
+  onChooseAnother,
+}: {
+  failure: AppFailure
+  t: Dictionary
+  onChooseAnother: () => void
+}) {
+  const [copied, setCopied] = useState(false)
+  const actionRef = useRef<HTMLButtonElement>(null)
+  const diagnostics = JSON.stringify({
+    product: 'Lume UV',
+    recordedAt: new Date().toISOString(),
+    stage: failure.stage,
+    message: failure.technicalMessage,
+    ...failure.details,
+  }, null, 2)
+
+  useEffect(() => {
+    actionRef.current?.focus()
+  }, [])
+
+  const copyDiagnostics = async () => {
+    try {
+      await navigator.clipboard.writeText(diagnostics)
+      setCopied(true)
+    } catch {
+      setCopied(false)
+    }
+  }
+
+  return (
+    <div className="error-modal-backdrop" role="presentation">
+      <section className="error-modal" role="alertdialog" aria-modal="true" aria-labelledby="error-modal-title" aria-describedby="error-modal-body">
+        <div className="error-modal-icon"><CircleAlert size={25} /></div>
+        <div className="error-modal-copy">
+          <p className="section-eyebrow">{failure.stage}</p>
+          <h2 id="error-modal-title">{t.errorDialogTitle}</h2>
+          <p id="error-modal-body">{t.errorDialogBody}</p>
+        </div>
+        <details open>
+          <summary>{t.errorDetails}</summary>
+          <pre>{diagnostics}</pre>
+        </details>
+        <div className="error-modal-actions">
+          <button type="button" onClick={copyDiagnostics}><Copy size={16} />{copied ? t.diagnosticsCopied : t.copyDiagnostics}</button>
+          <button ref={actionRef} type="button" className="primary" onClick={onChooseAnother}><ImagePlus size={16} />{t.chooseAnotherImage}</button>
+        </div>
+      </section>
+    </div>
+  )
+}
+
 export default function App() {
   const [language, setLanguage] = useState<Language>('en')
   const [screen, setScreen] = useState<Screen>('home')
   const [photo, setPhoto] = useState<PhotoSource | null>(null)
   const [progressStep, setProgressStep] = useState(0)
   const [error, setError] = useState('')
+  const [failure, setFailure] = useState<AppFailure | null>(null)
   const t = dictionaries[language]
+  const reportFailure = useCallback((next: AppFailure) => setFailure(next), [])
 
   useEffect(() => {
     document.documentElement.lang = language === 'pt' ? 'pt-BR' : 'en'
@@ -1984,29 +2245,61 @@ export default function App() {
 
   const startDemo = () => {
     setError('')
+    setFailure(null)
     setPhoto({ url: '/demo-uv.webp', name: language === 'pt' ? 'amostra-uv-simulada.webp' : 'simulated-uv-sample.webp', isDemo: true })
     setScreen('processing')
   }
 
   const selectFile = async (file: File) => {
+    setFailure(null)
     if (!VALID_TYPES.includes(file.type) || file.size > MAX_FILE_SIZE) {
       setError(t.invalidFile)
       return
     }
     const objectUrl = URL.createObjectURL(file)
     try {
-      await new Promise<void>((resolve, reject) => {
+      const dimensions = await new Promise<{ width: number; height: number }>((resolve, reject) => {
         const probe = new Image()
-        probe.onload = () => resolve()
-        probe.onerror = () => reject(new Error('Image decode failed'))
+        const timeout = window.setTimeout(() => {
+          probe.src = ''
+          reject(new Error('Image decode timed out after 12 seconds'))
+        }, 12_000)
+        const finish = () => {
+          window.clearTimeout(timeout)
+          probe.onload = null
+          probe.onerror = null
+        }
+        probe.onload = () => {
+          const width = probe.naturalWidth
+          const height = probe.naturalHeight
+          finish()
+          if (!width || !height) reject(new Error('Decoded image has zero width or height'))
+          else resolve({ width, height })
+        }
+        probe.onerror = () => {
+          finish()
+          reject(new Error('Browser image decoder rejected the file'))
+        }
         probe.src = objectUrl
       })
       setError('')
-      setPhoto({ url: objectUrl, objectUrl, name: file.name, isDemo: false })
+      setPhoto({ url: objectUrl, objectUrl, name: file.name, isDemo: false, mimeType: file.type, size: file.size })
       setScreen('processing')
-    } catch {
+      console.info('Image decoded for analysis', { fileName: file.name, ...dimensions })
+    } catch (cause) {
       URL.revokeObjectURL(objectUrl)
       setError(t.appError)
+      reportFailure({
+        stage: 'upload-decode',
+        technicalMessage: cause instanceof Error ? cause.message : String(cause),
+        details: {
+          fileName: file.name,
+          mimeType: file.type || 'unknown',
+          fileSize: file.size,
+          lastModified: file.lastModified,
+          userAgent: navigator.userAgent,
+        },
+      })
     }
   }
 
@@ -2015,7 +2308,23 @@ export default function App() {
     setProgressStep(0)
   }
 
-  if (screen === 'processing' && photo) return <ProcessingScreen photo={photo} t={t} onCancel={backHome} progressStep={progressStep} />
-  if (screen === 'workspace' && photo) return <Workspace language={language} onLanguage={setLanguage} t={t} photo={photo} onBack={backHome} />
-  return <Home language={language} onLanguage={setLanguage} t={t} onDemo={startDemo} onFile={selectFile} error={error} />
+  const chooseAnotherImage = () => {
+    setFailure(null)
+    setPhoto(null)
+    setScreen('home')
+    setProgressStep(0)
+  }
+
+  const content = screen === 'processing' && photo
+    ? <ProcessingScreen photo={photo} t={t} onCancel={backHome} progressStep={progressStep} />
+    : screen === 'workspace' && photo
+      ? <Workspace language={language} onLanguage={setLanguage} t={t} photo={photo} onBack={backHome} onFailure={reportFailure} />
+      : <Home language={language} onLanguage={setLanguage} t={t} onDemo={startDemo} onFile={selectFile} error={error} />
+
+  return (
+    <>
+      {content}
+      {failure && <PersistentErrorModal failure={failure} t={t} onChooseAnother={chooseAnotherImage} />}
+    </>
+  )
 }

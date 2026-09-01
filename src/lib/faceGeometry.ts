@@ -6,9 +6,23 @@ export interface NormalizedPoint {
   reviewControl?: true
 }
 
-export type ContourKey = 'faceOval' | 'leftEye' | 'rightEye' | 'lips'
+export type ContourKey =
+  | 'faceOval'
+  | 'leftEye'
+  | 'rightEye'
+  | 'lips'
+  | 'leftEyebrow'
+  | 'rightEyebrow'
+  | 'leftNostril'
+  | 'rightNostril'
+export type EditableContourKey = ContourKey | `custom:${string}`
 export type GeometrySource = 'mediapipe' | 'manual'
 export type DetectionPass = 'raw' | 'contrast' | 'manual'
+
+export interface CustomExclusion {
+  id: string
+  points: NormalizedPoint[]
+}
 
 export interface FaceGeometry {
   source: GeometrySource
@@ -17,6 +31,11 @@ export interface FaceGeometry {
   leftEye: NormalizedPoint[]
   rightEye: NormalizedPoint[]
   lips: NormalizedPoint[]
+  leftEyebrow: NormalizedPoint[]
+  rightEyebrow: NormalizedPoint[]
+  leftNostril: NormalizedPoint[]
+  rightNostril: NormalizedPoint[]
+  customExclusions: CustomExclusion[]
   anchors: {
     centerX: number
     browY: number
@@ -37,6 +56,29 @@ export interface FaceMasks {
 
 export const SMOOTH_CONTOUR_SUBDIVISIONS = 6
 export const SMOOTH_CONTOUR_TENSION = 0.25
+export const BUILT_IN_CONTOURS: ContourKey[] = [
+  'faceOval',
+  'leftEye',
+  'rightEye',
+  'lips',
+  'leftEyebrow',
+  'rightEyebrow',
+  'leftNostril',
+  'rightNostril',
+]
+
+export function editableContourKeys(geometry: FaceGeometry): EditableContourKey[] {
+  return [
+    ...BUILT_IN_CONTOURS,
+    ...geometry.customExclusions.map((exclusion) => `custom:${exclusion.id}` as const),
+  ]
+}
+
+export function contourPoints(geometry: FaceGeometry, contour: EditableContourKey) {
+  if (!contour.startsWith('custom:')) return geometry[contour as ContourKey]
+  const id = contour.slice('custom:'.length)
+  return geometry.customExclusions.find((exclusion) => exclusion.id === id)?.points ?? []
+}
 
 export function sampleSmoothContour(
   points: NormalizedPoint[],
@@ -124,7 +166,17 @@ export function validateGeometry(
   const area = polygonArea(geometry.faceOval)
   const issues: FaceGeometry['quality']['issues'] = []
 
-  const everyPoint = [geometry.faceOval, geometry.leftEye, geometry.rightEye, geometry.lips].flat()
+  const everyPoint = [
+    geometry.faceOval,
+    geometry.leftEye,
+    geometry.rightEye,
+    geometry.lips,
+    geometry.leftEyebrow,
+    geometry.rightEyebrow,
+    geometry.leftNostril,
+    geometry.rightNostril,
+    ...geometry.customExclusions.map((exclusion) => exclusion.points),
+  ].flat()
   if (everyPoint.some((point) => !Number.isFinite(point.x) || !Number.isFinite(point.y))) issues.push('invalid')
   if (bounds.minX < 0.008 || bounds.maxX > 0.992 || bounds.minY < 0.008 || bounds.maxY > 0.992) issues.push('cropped')
   if (width < 0.16 || height < 0.2 || area < 0.025) issues.push('small')
@@ -151,6 +203,16 @@ export function createFaceMasks(geometry: FaceGeometry, width: number, height: n
   const leftEye = sampleSmoothContour(geometry.leftEye)
   const rightEye = sampleSmoothContour(geometry.rightEye)
   const lips = sampleSmoothContour(geometry.lips)
+  const exclusions = [
+    leftEye,
+    rightEye,
+    lips,
+    sampleSmoothContour(geometry.leftEyebrow),
+    sampleSmoothContour(geometry.rightEyebrow),
+    sampleSmoothContour(geometry.leftNostril),
+    sampleSmoothContour(geometry.rightNostril),
+    ...geometry.customExclusions.map((exclusion) => sampleSmoothContour(exclusion.points)),
+  ]
   const bounds = polygonBounds(faceOval)
   const minX = Math.max(0, Math.floor(bounds.minX * width))
   const maxX = Math.min(width - 1, Math.ceil(bounds.maxX * width))
@@ -176,7 +238,7 @@ export function createFaceMasks(geometry: FaceGeometry, width: number, height: n
         }
       }
     }
-    for (const feature of [leftEye, rightEye, lips]) {
+    for (const feature of exclusions) {
       for (const [startX, endX] of scanlineSpans(feature, ny, width, minX, maxX)) {
         for (let x = startX; x <= endX; x += 1) {
           const index = y * width + x
@@ -230,23 +292,29 @@ export function createManualGeometry(): FaceGeometry {
     leftEye: ellipse(0.4, 0.45, 0.075, 0.026, 16),
     rightEye: ellipse(0.6, 0.45, 0.075, 0.026, 16),
     lips: ellipse(0.5, 0.68, 0.09, 0.026, 20),
+    leftEyebrow: ellipse(0.4, 0.39, 0.082, 0.018, 12),
+    rightEyebrow: ellipse(0.6, 0.39, 0.082, 0.018, 12),
+    leftNostril: ellipse(0.466, 0.575, 0.018, 0.009, 10),
+    rightNostril: ellipse(0.534, 0.575, 0.018, 0.009, 10),
+    customExclusions: [],
     anchors: { centerX: 0.5, browY: 0.4, mouthY: 0.66, noseHalfWidth: 0.075 },
   }
   return { ...draft, quality: validateGeometry(draft) }
 }
 
-export function contourAnchorStep(contour: ContourKey) {
+export function contourAnchorStep(contour: EditableContourKey) {
+  if (contour.startsWith('custom:')) return 1
   return contour === 'faceOval' ? 3 : 4
 }
 
-export function contourControlIndices(points: NormalizedPoint[], contour: ContourKey) {
+export function contourControlIndices(points: NormalizedPoint[], contour: EditableContourKey) {
   const anchorStep = contourAnchorStep(contour)
   return points.flatMap((point, index) => (
     index % anchorStep === 0 || point.reviewControl ? [index] : []
   ))
 }
 
-export function isContourControlPoint(points: NormalizedPoint[], contour: ContourKey, pointIndex: number) {
+export function isContourControlPoint(points: NormalizedPoint[], contour: EditableContourKey, pointIndex: number) {
   return pointIndex >= 0
     && pointIndex < points.length
     && (pointIndex % contourAnchorStep(contour) === 0 || Boolean(points[pointIndex].reviewControl))
@@ -254,11 +322,11 @@ export function isContourControlPoint(points: NormalizedPoint[], contour: Contou
 
 export function promoteContourHandle(
   geometry: FaceGeometry,
-  contour: ContourKey,
+  contour: EditableContourKey,
   pointIndex: number,
 ) {
   const next = cloneFaceGeometry(geometry)
-  const points = next[contour]
+  const points = contourPoints(next, contour)
   if (!points.length || pointIndex < 0 || pointIndex >= points.length) return next
   if (isContourControlPoint(points, contour, pointIndex)) return next
   points[pointIndex] = { ...points[pointIndex], reviewControl: true }
@@ -267,16 +335,101 @@ export function promoteContourHandle(
 
 export function demoteContourHandle(
   geometry: FaceGeometry,
-  contour: ContourKey,
+  contour: EditableContourKey,
   pointIndex: number,
 ) {
   const next = cloneFaceGeometry(geometry)
-  const points = next[contour]
+  const points = contourPoints(next, contour)
   if (!points.length || pointIndex < 0 || pointIndex >= points.length) return next
   if (!points[pointIndex].reviewControl) return next
   const { reviewControl: _reviewControl, ...point } = points[pointIndex]
   points[pointIndex] = point
   return next
+}
+
+export function addCustomExclusion(
+  geometry: FaceGeometry,
+  id: string,
+  sourcePoints: NormalizedPoint[],
+) {
+  const points = simplifyDraftContour(sourcePoints).map((point) => ({
+    ...point,
+    x: Math.max(0.002, Math.min(0.998, point.x)),
+    y: Math.max(0.002, Math.min(0.998, point.y)),
+    reviewControl: true as const,
+  }))
+  if (points.length < 3 || geometry.customExclusions.some((exclusion) => exclusion.id === id)) {
+    return cloneFaceGeometry(geometry)
+  }
+  const key = `custom:${id}` as const
+  const candidate = cloneFaceGeometry(geometry)
+  candidate.customExclusions.push({ id, points })
+  return isTopologicallySafeContour(candidate, key, points, points)
+    ? geometryWithContour(candidate, key, points)
+    : cloneFaceGeometry(geometry)
+}
+
+export function insertContourPoint(
+  geometry: FaceGeometry,
+  contour: EditableContourKey,
+  target: Pick<NormalizedPoint, 'x' | 'y'>,
+  imageAspect = 1,
+) {
+  const points = contourPoints(geometry, contour)
+  if (points.length < 3) return cloneFaceGeometry(geometry)
+  const aspect = Math.max(0.1, imageAspect)
+  let closestIndex = 0
+  let closestPoint = { x: target.x, y: target.y }
+  let closestDistance = Number.POSITIVE_INFINITY
+  for (let index = 0; index < points.length; index += 1) {
+    const start = points[index]
+    const end = points[(index + 1) % points.length]
+    const segmentX = (end.x - start.x) * aspect
+    const segmentY = end.y - start.y
+    const targetX = (target.x - start.x) * aspect
+    const targetY = target.y - start.y
+    const lengthSquared = segmentX ** 2 + segmentY ** 2
+    const amount = lengthSquared
+      ? Math.max(0, Math.min(1, (targetX * segmentX + targetY * segmentY) / lengthSquared))
+      : 0
+    const projected = { x: start.x + (end.x - start.x) * amount, y: start.y + (end.y - start.y) * amount }
+    const distance = ((projected.x - target.x) * aspect) ** 2 + (projected.y - target.y) ** 2
+    if (distance < closestDistance) {
+      closestDistance = distance
+      closestIndex = index
+      closestPoint = projected
+    }
+  }
+  const candidate = points.map((point) => ({ ...point }))
+  candidate.splice(closestIndex + 1, 0, { ...closestPoint, reviewControl: true })
+  if (!isTopologicallySafeContour(geometry, contour, candidate, points)) return cloneFaceGeometry(geometry)
+  return geometryWithContour(geometry, contour, candidate)
+}
+
+export function removeContourPoint(
+  geometry: FaceGeometry,
+  contour: EditableContourKey,
+  pointIndex: number,
+) {
+  const points = contourPoints(geometry, contour)
+  if (pointIndex < 0 || pointIndex >= points.length) return cloneFaceGeometry(geometry)
+  if (contour.startsWith('custom:') && points.length <= 3) {
+    const next = cloneFaceGeometry(geometry)
+    const id = contour.slice('custom:'.length)
+    next.customExclusions = next.customExclusions.filter((exclusion) => exclusion.id !== id)
+    return next
+  }
+  const minimum = contour === 'faceOval' ? 8 : 4
+  if (points.length <= minimum) return cloneFaceGeometry(geometry)
+  const candidate = points.filter((_, index) => index !== pointIndex).map((point) => ({ ...point }))
+  if (!isTopologicallySafeContour(geometry, contour, candidate, points)) return cloneFaceGeometry(geometry)
+  return geometryWithContour(geometry, contour, candidate)
+}
+
+function simplifyDraftContour(points: NormalizedPoint[]) {
+  if (points.length <= 18) return points.map((point) => ({ ...point }))
+  const step = Math.ceil(points.length / 18)
+  return points.filter((_, index) => index % step === 0).map((point) => ({ ...point }))
 }
 
 /**
@@ -285,7 +438,7 @@ export function demoteContourHandle(
  */
 export function nearestPromotableContourPoint(
   points: NormalizedPoint[],
-  contour: ContourKey,
+  contour: EditableContourKey,
   target: Pick<NormalizedPoint, 'x' | 'y'>,
   imageAspect = 1,
 ) {
@@ -336,13 +489,13 @@ export function nearestPromotableContourPoint(
 
 export function moveContourHandle(
   geometry: FaceGeometry,
-  contour: ContourKey,
+  contour: EditableContourKey,
   pointIndex: number,
   deltaX: number,
   deltaY: number,
   options: { imageAspect?: number } = {},
 ) {
-  const sourcePoints = geometry[contour]
+  const sourcePoints = contourPoints(geometry, contour)
   if (!sourcePoints.length || pointIndex < 0 || pointIndex >= sourcePoints.length) return cloneFaceGeometry(geometry)
   const controlIndices = contourControlIndices(sourcePoints, contour)
   const selectedControl = controlIndices.indexOf(pointIndex)
@@ -530,11 +683,11 @@ function polygonCentroid(points: NormalizedPoint[]) {
 
 function safeContourEdit(
   geometry: FaceGeometry,
-  contour: ContourKey,
+  contour: EditableContourKey,
   target: NormalizedPoint[],
   imageAspect: number,
 ) {
-  const source = geometry[contour]
+  const source = contourPoints(geometry, contour)
   if (source.length !== target.length) return cloneFaceGeometry(geometry)
   const originalWinding = Math.sign(signedPolygonArea(source))
   const candidateAt = (amount: number) => source.map((point, index) => ({
@@ -563,13 +716,21 @@ function safeContourEdit(
   return geometryWithContour(geometry, contour, candidateAt(safeAmount))
 }
 
-function cloneFaceGeometry(geometry: FaceGeometry): FaceGeometry {
+export function cloneFaceGeometry(geometry: FaceGeometry): FaceGeometry {
   return {
     ...geometry,
     faceOval: geometry.faceOval.map((point) => ({ ...point })),
     leftEye: geometry.leftEye.map((point) => ({ ...point })),
     rightEye: geometry.rightEye.map((point) => ({ ...point })),
     lips: geometry.lips.map((point) => ({ ...point })),
+    leftEyebrow: geometry.leftEyebrow.map((point) => ({ ...point })),
+    rightEyebrow: geometry.rightEyebrow.map((point) => ({ ...point })),
+    leftNostril: geometry.leftNostril.map((point) => ({ ...point })),
+    rightNostril: geometry.rightNostril.map((point) => ({ ...point })),
+    customExclusions: geometry.customExclusions.map((exclusion) => ({
+      ...exclusion,
+      points: exclusion.points.map((point) => ({ ...point })),
+    })),
     anchors: { ...geometry.anchors },
     quality: { ...geometry.quality, issues: [...geometry.quality.issues] },
   }
@@ -582,9 +743,16 @@ function averagePoint(points: NormalizedPoint[]) {
   )
 }
 
-function geometryWithContour(geometry: FaceGeometry, contour: ContourKey, points: NormalizedPoint[]) {
+function geometryWithContour(geometry: FaceGeometry, contour: EditableContourKey, points: NormalizedPoint[]) {
   const next = cloneFaceGeometry(geometry)
-  next[contour] = points.map((point) => ({ ...point }))
+  if (contour.startsWith('custom:')) {
+    const id = contour.slice('custom:'.length)
+    const exclusion = next.customExclusions.find((candidate) => candidate.id === id)
+    if (!exclusion) return next
+    exclusion.points = points.map((point) => ({ ...point }))
+  } else {
+    next[contour as ContourKey] = points.map((point) => ({ ...point }))
+  }
   next.anchors = { ...geometry.anchors }
   const draft = { ...next }
   delete (draft as Partial<FaceGeometry>).quality
@@ -605,9 +773,54 @@ function qualityFromIssues(issues: FaceGeometry['quality']['issues']): FaceGeome
   }
 }
 
+function isTopologicallySafeContour(
+  geometry: FaceGeometry,
+  contour: EditableContourKey,
+  candidate: NormalizedPoint[],
+  original: NormalizedPoint[],
+) {
+  if (candidate.length < 3) return false
+  const curve = sampleSmoothContour(candidate)
+  if (curve.some((point) => (
+    !Number.isFinite(point.x)
+    || !Number.isFinite(point.y)
+    || point.x < 0.002
+    || point.x > 0.998
+    || point.y < 0.002
+    || point.y > 0.998
+  ))) return false
+  if (polygonArea(curve) < (contour === 'faceOval' ? 0.018 : 0.000002)) return false
+  const originalWinding = Math.sign(signedPolygonArea(original))
+  if (originalWinding && Math.sign(signedPolygonArea(curve)) !== originalWinding) return false
+  if (hasSelfIntersection(curve)) return false
+
+  if (contour === 'faceOval') {
+    const features = [
+      geometry.leftEye,
+      geometry.rightEye,
+      geometry.lips,
+      geometry.leftEyebrow,
+      geometry.rightEyebrow,
+      geometry.leftNostril,
+      geometry.rightNostril,
+      ...geometry.customExclusions.map((exclusion) => exclusion.points),
+    ]
+    return features.flatMap((points) => sampleSmoothContour(points)).every((point) => (
+      pointInPolygon(point.x, point.y, curve)
+      && pointInPolygon(point.x, point.y, candidate)
+    ))
+  }
+
+  const faceCurve = sampleSmoothContour(geometry.faceOval)
+  return curve.every((point) => (
+    pointInPolygon(point.x, point.y, faceCurve)
+    && pointInPolygon(point.x, point.y, geometry.faceOval)
+  ))
+}
+
 function isSafeContourReplacement(
   geometry: FaceGeometry,
-  contour: ContourKey,
+  contour: EditableContourKey,
   candidate: NormalizedPoint[],
   originalWinding: number,
   imageAspect = 1,
@@ -625,7 +838,7 @@ function isSafeContourReplacement(
   if (area < (contour === 'faceOval' ? 0.018 : 0.00001)) return false
   if (originalWinding && Math.sign(signedPolygonArea(candidateCurve)) !== originalWinding) return false
   if (hasSelfIntersection(candidateCurve)) return false
-  const source = geometry[contour]
+  const source = contourPoints(geometry, contour)
   for (let index = 0; index < candidate.length; index += 1) {
     const next = (index + 1) % candidate.length
     const originalLength = Math.hypot(
@@ -640,7 +853,16 @@ function isSafeContourReplacement(
     if (candidateLength > originalLength * 2.5) return false
   }
   if (contour === 'faceOval') {
-    const featureCurves = [geometry.leftEye, geometry.rightEye, geometry.lips]
+    const featureCurves = [
+      geometry.leftEye,
+      geometry.rightEye,
+      geometry.lips,
+      geometry.leftEyebrow,
+      geometry.rightEyebrow,
+      geometry.leftNostril,
+      geometry.rightNostril,
+      ...geometry.customExclusions.map((exclusion) => exclusion.points),
+    ]
       .flatMap((points) => sampleSmoothContour(points))
     return featureCurves.every((point) => (
       pointInPolygon(point.x, point.y, candidateCurve)

@@ -730,6 +730,112 @@ a {
   font-weight: 750;
 }
 
+.error-modal-backdrop {
+  position: fixed;
+  z-index: 1000;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(18, 17, 30, .72);
+  backdrop-filter: blur(12px);
+}
+
+.error-modal {
+  width: min(620px, 100%);
+  max-height: min(760px, calc(100vh - 48px));
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 16px;
+  padding: 24px;
+  overflow: auto;
+  border: 1px solid rgba(255, 255, 255, .5);
+  border-radius: 22px;
+  color: var(--ink);
+  background: #fffdf8;
+  box-shadow: 0 30px 90px rgba(9, 8, 18, .38);
+}
+
+.error-modal-icon {
+  width: 48px;
+  height: 48px;
+  display: grid;
+  place-items: center;
+  border-radius: 15px;
+  color: #a5362d;
+  background: #fff0ed;
+}
+
+.error-modal-copy h2 {
+  margin: 2px 0 7px;
+  font-family: var(--font-display);
+  font-size: 30px;
+  line-height: 1.05;
+}
+
+.error-modal-copy > p:last-child {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.error-modal details {
+  grid-column: 1 / -1;
+  border: 1px solid #e5e0d7;
+  border-radius: 13px;
+  background: #f7f4ee;
+}
+
+.error-modal summary {
+  padding: 12px 14px;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.error-modal pre {
+  max-height: 250px;
+  margin: 0;
+  padding: 14px;
+  overflow: auto;
+  border-top: 1px solid #e5e0d7;
+  color: #4c4851;
+  font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.error-modal-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: flex-end;
+  gap: 9px;
+}
+
+.error-modal-actions button {
+  min-height: 42px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 14px;
+  border: 1px solid #d8d2c8;
+  border-radius: 11px;
+  color: var(--indigo);
+  background: white;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.error-modal-actions button.primary {
+  border-color: var(--indigo);
+  color: white;
+  background: var(--indigo);
+}
+
 .lab-preview-header > span {
   min-width: 0;
   display: inline-flex;
@@ -1467,6 +1573,12 @@ a {
 
 .contour-layer.is-adding-points { cursor: copy; }
 
+.contour-smart-surface {
+  fill: transparent;
+  pointer-events: all;
+  touch-action: none;
+}
+
 .contour-handle-group {
   pointer-events: auto;
 }
@@ -1565,11 +1677,52 @@ a {
 
 .contour-handle:active { cursor: grabbing; }
 
-.handle-leftEye,
-.handle-rightEye,
-.handle-lips {
+.handle-feature {
   fill: #ffd39b;
   stroke: #7a4b21;
+}
+
+.feature-contour.custom-exclusion {
+  fill: rgba(255, 197, 109, .2);
+  stroke: #ffe1b8;
+}
+
+.draft-exclusion {
+  pointer-events: none;
+  color: #9bf2e1;
+}
+
+.draft-exclusion polyline {
+  vector-effect: non-scaling-stroke;
+  fill: rgba(125, 235, 214, .12);
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-dasharray: 5 4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.draft-exclusion circle {
+  vector-effect: non-scaling-stroke;
+  fill: #172c28;
+  stroke: currentColor;
+  stroke-width: 2;
+}
+
+.draft-exclusion circle.draft-start {
+  fill: #9bf2e1;
+  stroke: white;
+  stroke-width: 2.5;
+}
+
+.draft-exclusion text {
+  paint-order: stroke;
+  fill: white;
+  stroke: rgba(15, 16, 23, .9);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+  font-size: 11px;
+  font-weight: 750;
 }
 
 .candidate-face {

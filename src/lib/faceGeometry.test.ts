@@ -1,16 +1,20 @@
 import { describe, expect, it } from 'vitest'
 import {
   SMOOTH_CONTOUR_SUBDIVISIONS,
+  addCustomExclusion,
   contourControlIndices,
+  contourPoints,
   contourAnchorStep,
   createFaceMasks,
   createManualGeometry,
   extendForehead,
+  insertContourPoint,
   moveContourHandle,
   nearestPromotableContourPoint,
   pointInPolygon,
   polygonArea,
   promoteContourHandle,
+  removeContourPoint,
   sampleSmoothContour,
   scaleFaceBoundary,
   smoothFaceBoundary,
@@ -92,7 +96,17 @@ const hasSelfIntersection = (points: NormalizedPoint[]) => {
 }
 
 const expectFiniteAndBounded = (geometry: FaceGeometry) => {
-  for (const point of [geometry.faceOval, geometry.leftEye, geometry.rightEye, geometry.lips].flat()) {
+  for (const point of [
+    geometry.faceOval,
+    geometry.leftEye,
+    geometry.rightEye,
+    geometry.lips,
+    geometry.leftEyebrow,
+    geometry.rightEyebrow,
+    geometry.leftNostril,
+    geometry.rightNostril,
+    ...geometry.customExclusions.map((exclusion) => exclusion.points),
+  ].flat()) {
     expect(Number.isFinite(point.x)).toBe(true)
     expect(Number.isFinite(point.y)).toBe(true)
     expect(point.x).toBeGreaterThanOrEqual(0)
@@ -103,7 +117,16 @@ const expectFiniteAndBounded = (geometry: FaceGeometry) => {
 }
 
 const expectFeaturesInsideFace = (geometry: FaceGeometry) => {
-  for (const point of [geometry.leftEye, geometry.rightEye, geometry.lips].flat()) {
+  for (const point of [
+    geometry.leftEye,
+    geometry.rightEye,
+    geometry.lips,
+    geometry.leftEyebrow,
+    geometry.rightEyebrow,
+    geometry.leftNostril,
+    geometry.rightNostril,
+    ...geometry.customExclusions.map((exclusion) => exclusion.points),
+  ].flat()) {
     expect(pointInPolygon(point.x, point.y, geometry.faceOval)).toBe(true)
   }
 }
@@ -145,6 +168,67 @@ const localWarpIndexes = (pointCount: number, anchorStep: number, selectedIndex 
 }
 
 describe('smart face contour deformation', () => {
+  it('rasterizes eyebrows and nostrils as filled structural exclusions', () => {
+    const geometry = createManualGeometry()
+    const width = 400
+    const height = 500
+    const masks = createFaceMasks(geometry, width, height)
+    for (const contour of ['leftEyebrow', 'rightEyebrow', 'leftNostril', 'rightNostril'] as ContourKey[]) {
+      const center = centroid(geometry[contour])
+      const x = Math.floor(center.x * width)
+      const y = Math.floor(center.y * height)
+      expect(masks.structuralMask[y * width + x], contour).toBe(3)
+    }
+  })
+
+  it('creates a filled custom exclusion and includes it in the structural mask', () => {
+    const geometry = createManualGeometry()
+    const created = addCustomExclusion(geometry, 'cheek-note', [
+      { x: 0.34, y: 0.53 },
+      { x: 0.4, y: 0.51 },
+      { x: 0.43, y: 0.57 },
+      { x: 0.36, y: 0.59 },
+    ])
+    const points = contourPoints(created, 'custom:cheek-note')
+    const masks = createFaceMasks(created, 400, 500)
+    const center = centroid(points)
+    const index = Math.floor(center.y * 500) * 400 + Math.floor(center.x * 400)
+
+    expect(created.customExclusions).toHaveLength(1)
+    expect(points).toHaveLength(4)
+    expect(points.every((point) => point.reviewControl)).toBe(true)
+    expect(masks.structuralMask[index]).toBe(3)
+    expect(geometry.customExclusions).toHaveLength(0)
+  })
+
+  it('inserts on a custom edge and deletes detected or custom points safely', () => {
+    const geometry = addCustomExclusion(createManualGeometry(), 'review', [
+      { x: 0.57, y: 0.53 },
+      { x: 0.64, y: 0.53 },
+      { x: 0.64, y: 0.59 },
+      { x: 0.57, y: 0.59 },
+    ])
+    const inserted = insertContourPoint(geometry, 'custom:review', { x: 0.605, y: 0.53 })
+    const shortenedEye = removeContourPoint(inserted, 'leftEye', 0)
+    const shortenedCustom = removeContourPoint(shortenedEye, 'custom:review', 1)
+
+    expect(contourPoints(inserted, 'custom:review')).toHaveLength(5)
+    expect(shortenedEye.leftEye).toHaveLength(geometry.leftEye.length - 1)
+    expect(contourPoints(shortenedCustom, 'custom:review')).toHaveLength(4)
+    expectFeaturesInsideFace(shortenedCustom)
+  })
+
+  it('removes a three-point custom exclusion when any of its points is deleted', () => {
+    const geometry = addCustomExclusion(createManualGeometry(), 'triangle', [
+      { x: 0.45, y: 0.52 },
+      { x: 0.5, y: 0.48 },
+      { x: 0.55, y: 0.52 },
+    ])
+    const removed = removeContourPoint(geometry, 'custom:triangle', 1)
+    expect(geometry.customExclusions).toHaveLength(1)
+    expect(removed.customExclusions).toHaveLength(0)
+  })
+
   it('moves only the selected outer anchor and reconnects hidden seam points smoothly', () => {
     const geometry = createManualGeometry()
     geometry.faceOval = geometry.faceOval.map((point, index) => ({ ...point, z: index / 100 }))
