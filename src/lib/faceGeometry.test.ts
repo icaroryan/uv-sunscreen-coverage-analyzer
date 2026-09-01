@@ -208,12 +208,14 @@ describe('smart face contour deformation', () => {
       { x: 0.64, y: 0.59 },
       { x: 0.57, y: 0.59 },
     ])
+    geometry.leftEye = geometry.leftEye.filter((_, index) => index % 4 === 0)
     const inserted = insertContourPoint(geometry, 'custom:review', { x: 0.605, y: 0.53 })
     const shortenedEye = removeContourPoint(inserted, 'leftEye', 0)
     const shortenedCustom = removeContourPoint(shortenedEye, 'custom:review', 1)
 
     expect(contourPoints(inserted, 'custom:review')).toHaveLength(5)
-    expect(shortenedEye.leftEye).toHaveLength(geometry.leftEye.length - 1)
+    expect(geometry.leftEye).toHaveLength(4)
+    expect(shortenedEye.leftEye).toHaveLength(3)
     expect(contourPoints(shortenedCustom, 'custom:review')).toHaveLength(4)
     expectFeaturesInsideFace(shortenedCustom)
   })

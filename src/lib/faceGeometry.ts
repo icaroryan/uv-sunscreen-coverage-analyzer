@@ -419,8 +419,9 @@ export function removeContourPoint(
     next.customExclusions = next.customExclusions.filter((exclusion) => exclusion.id !== id)
     return next
   }
-  const minimum = contour === 'faceOval' ? 8 : 4
-  if (points.length <= minimum) return cloneFaceGeometry(geometry)
+  // Every visible point, including detector-provided anchors, is removable.
+  // Three points are the irreducible minimum for a closed filled contour.
+  if (points.length <= 3) return cloneFaceGeometry(geometry)
   const candidate = points.filter((_, index) => index !== pointIndex).map((point) => ({ ...point }))
   if (!isTopologicallySafeContour(geometry, contour, candidate, points)) return cloneFaceGeometry(geometry)
   return geometryWithContour(geometry, contour, candidate)
