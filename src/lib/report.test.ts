@@ -3,31 +3,31 @@ import { computeMetrics } from './analysis'
 import { createCoverageReport, formatCoverageReport, reportFilename } from './report'
 
 const report = createCoverageReport({
-  analysisDimensions: { width: 6, height: 1 },
-  imageName: 'participante "A", sessão 2.png', participantId: 'UV-024',
-  recordedAt: '2026-11-10T01:00:00Z', source: 'local-image',
+  imageName: 'participante "A", sessão 2.png',
   metrics: computeMetrics(new Uint8Array([1, 2, 3, 3, 3, 0]), 6, 1, undefined, new Uint8Array([0, 0, 1, 2, 3, 0])),
-  mode: 'sample', sample: { count: 10, min: 20, max: 60 }, sampleTolerance: 12,
-  threshold: 55, sensitivity: 50, faceGeometry: { analysisWidth: 6, analysisHeight: 1 }, language: 'pt',
 })
 
-describe('per-image report exports', () => {
-  it('includes original filename and all requested measurements in Portuguese text', () => {
-    const text = formatCoverageReport(report, 'txt', 'pt')
-    for (const line of ['Nome original da imagem: participante "A", sessão 2.png', 'Área Total: 5 px²', 'Área dos Olhos: 1 px²', 'Área dos Lábios: 1 px²', 'Área Útil: 2 px²', 'Área Aplicada: 1 px²', 'Percentual Aplicado: 50%']) expect(text).toContain(line)
-    expect(text).toContain('até 1400 px')
-    expect(text).toContain('Imagem de análise: 6 × 1 px')
+describe('minimal per-image reports', () => {
+  it('contains exactly the filename and six requested values in Portuguese text', () => {
+    expect(formatCoverageReport(report, 'txt', 'pt')).toBe([
+      'Nome original da imagem: participante "A", sessão 2.png',
+      'Área Total: 5 px²', 'Área dos Olhos: 1 px²', 'Área dos Lábios: 1 px²',
+      'Área Útil: 2 px²', 'Área Aplicada: 1 px²', 'Percentual Aplicado: 50%',
+    ].join('\n'))
   })
 
-  it('exports area accounting and reproducible selection settings in JSON and CSV', () => {
+  it('keeps JSON and CSV limited to the same seven fields and preserves quoted filenames', () => {
     const json = JSON.parse(formatCoverageReport(report, 'json', 'pt'))
-    expect(json.imageName).toBe(report.imageName)
-    expect(json.estimate).toMatchObject({ totalFacePixels: 5, eyePixels: 1, lipPixels: 1, otherExcludedPixels: 1, usablePixels: 2, coveredPixels: 1 })
-    expect(json.settings).toMatchObject({ mode: 'sample', threshold: null, sample: { count: 10, min: 20, max: 60 } })
+    expect(json).toEqual({ imageName: report.imageName, totalAreaPx2: 5, eyeAreaPx2: 1, lipAreaPx2: 1, usableAreaPx2: 2, appliedAreaPx2: 1, appliedPercentage: 50 })
     const csv = formatCoverageReport(report, 'csv', 'pt')
-    expect(csv).toContain('image_name,participant_id')
-    expect(csv).toContain('"participante ""A"", sessão 2.png"')
-    expect(csv).toContain('usable_pixels,applied_pixels')
+    expect(csv.split('\n')[0]).toBe('"Nome original da imagem","Área Total (px²)","Área dos Olhos (px²)","Área dos Lábios (px²)","Área Útil (px²)","Área Aplicada (px²)","Percentual Aplicado (%)"')
+    expect(csv).toContain('"participante ""A"", sessão 2.png","5","1","1","2","1","50"')
+  })
+
+  it('retains precise percentages and supports English copy text', () => {
+    const text = formatCoverageReport({ ...report, appliedPercentage: 81.93 }, 'txt', 'en')
+    expect(text.split('\n')).toHaveLength(7)
+    expect(text).toContain('Applied percentage: 81.93%')
   })
 
   it('uses the original image stem in a safe download filename', () => {

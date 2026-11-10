@@ -1,0 +1,7 @@
+Nome original da imagem: amostra-uv-simulada.webp
+Área Total: 300909 px²
+Área dos Olhos: 6985 px²
+Área dos Lábios: 12536 px²
+Área Útil: 270873 px²
+Área Aplicada: 75336 px²
+Percentual Aplicado: 27.81%

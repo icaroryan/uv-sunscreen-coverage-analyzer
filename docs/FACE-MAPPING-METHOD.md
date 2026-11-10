@@ -1,4 +1,4 @@
-# Facial mapping method — Lume UV v10
+# Facial mapping method — Lume UV v11
 
 ## What changed
 
@@ -12,17 +12,21 @@ The browser now runs the self-hosted MediaPipe Face Landmarker float16 v1 model 
 
 If two or more faces are present, no face is selected automatically. The reviewer chooses a numbered outline. If no face is detected, quantitative output remains locked while an explicit manual contour is shown. In all cases a reviewer must confirm the overlay before metrics or export are enabled.
 
-## Coverage selection and area accounting (v10)
+## Coverage selection and area accounting (v11)
 
 Manual painting is the default. Only covered overrides count as applied; all other usable face pixels count as gaps. Anatomical and reviewer exclusions are removed from both covered and gap areas.
 
-Sample mode uses a separate reviewer-painted reference mask (yellow in the sample tool). It learns the 5th and 95th percentiles of rounded RGB luminance (`0.299R + 0.587G + 0.114B`) within eligible sample skin. The coverage interval extends this band by the selected tolerance (default 12, range 0–80 intensity levels), clipped to 0–255. Pixels in this interval count as covered; remaining usable skin counts as gaps. No threshold cleanup runs in manual or sample mode. No sample means no inferred coverage and export stays disabled. Brush corrections override the learned result; excluded artifacts never train the reference. Sample strokes and corrections share undo/redo, and changing the face geometry clears both.
+Sample mode uses a separate reviewer-painted reference mask (yellow in the sample tool). Each 4-connected reference patch learns its own median of rounded RGB luminance (`0.299R + 0.587G + 0.114B`), avoiding the previous broad percentile interval. The matching intervals extend those medians by adjustable tolerance (default 12, range 0–80 intensity levels), clipped to 0–255.
+
+Coverage grows only from the painted reference pixels, through 4-connected eligible skin whose tone falls in a learned interval. Neighboring tone differences above `max(4, tolerance)` stop growth at abrupt edges. Anatomical exclusions and reviewer-marked gaps/artifacts are barriers. Similar but disconnected skin remains a gap until the reviewer adds another reference there. Separate samples can teach different tones without classifying the entire brightness interval between them. Selected reference pixels remain covered unless manually marked as a gap/excluded. This is a conservative segmentation heuristic; connected similar skin can still require manual correction.
+
+No threshold cleanup runs in manual or sample mode. No valid sample means no inferred coverage and export stays disabled. Brush corrections override the learned result; reviewer gaps and excluded artifacts never train the reference. Sample strokes and corrections share undo/redo, and changing the face geometry clears both. The sample brush starts at 8 px and the coverage overlay is softened while sampling so the source patch remains visible.
 
 Optional automatic mode retains Otsu thresholding and isolated-noise cleanup.
 
 Area Total is the pixel count inside the reviewed face before exclusions, not the whole photograph. Eye and lip areas are clipped to that face and counted once (eyes take priority over lips in an overlap). Other exclusions contain brows, nostrils, custom exclusions, and brushed artifacts, without double counting. Area Útil = Total − Eyes − Lips − Other exclusions; Applied + Gaps = Usable. Applied percentage = 100 × Applied / Usable, rounded to two decimal places (zero when Usable is zero).
 
-All areas use the oriented analysis grid, capped at 1400 pixels on the longest side, and are reported in pixels². They are not calibrated physical skin areas. TXT, JSON, and CSV exports include the original image name, area accounting, grid dimensions, and active selection settings. JSON also retains the face-review metadata. No image pixels are exported.
+All areas use the oriented analysis grid, capped at 1400 pixels on the longest side, and are reported in pixels². They are not calibrated physical skin areas. The report preview, clipboard text, and TXT/JSON/CSV downloads contain only the original image name and six values: total, eyes, lips, usable, applied, and applied percentage. Pixel-area units are explicit. No image pixels, participant fields, timestamps, zone breakdowns, or technical settings are exported.
 
 ## Anatomy policy
 

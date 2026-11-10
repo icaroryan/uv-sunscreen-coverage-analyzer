@@ -14,14 +14,14 @@ A bilingual, privacy-first UV sunscreen coverage visualizer. Lume UV turns a fac
 - Landmark-derived face masks and anatomical zones in the same intrinsic pixel grid as the UV analysis.
 - Original, split comparison, and coverage-map views.
 - Manual coverage painting by default: unselected usable skin is a gap; anatomy/artifact exclusions never count as gaps.
-- Sample-based coverage: paint a reference patch, learn its brightness range, and tune tolerance; automatic thresholding remains optional.
+- Sample-based coverage: matching grows from a small painted reference, stops at edges/gaps/exclusions, and supports additional references for separate regions; automatic thresholding remains optional.
 - Live sampling, threshold, and overlay controls.
 - 1×–8× focal zoom, hand/Space panning, and intrinsic 1–96 px brush sizing.
 - Continuous brush corrections for visible coverage, gaps, and excluded artifacts; local Restore automatic plus undo/redo.
 - Reviewer-triggered likely-glare exclusion that never silently counts a bright reflection as covered.
 - Overall estimate plus forehead, nose/philtrum, left-cheek, and right-cheek/chin breakdowns.
 - Per-image total face, eye, lip, other excluded, usable, applied, and gap areas in analysis pixels², plus applied percentage to two decimals.
-- TXT, JSON, and CSV report export with the original filename, analysis dimensions, area values, and selection settings; facial pixels are never included in exports.
+- Copy the report directly, or download TXT, JSON, or CSV. Each contains only the original filename and six requested measurements (total, eyes, lips, usable, applied, and applied percentage).
 - Responsive desktop/mobile layouts and reduced-motion support.
 
 ## Run locally
@@ -52,7 +52,7 @@ See [`DEPLOYMENT.md`](DEPLOYMENT.md) for Vercel dashboard and CLI instructions, 
 
 The app first detects facial landmarks on the oriented analysis canvas. It traces the detected face oval and subtracts only the ocular openings and vermilion-lip surface, preserving eyelid, medial-canthal, and philtrum skin for review. Multiple faces require an explicit selection. Failed detections enter a clearly labeled manual contour workflow—there is no automatic centered-ellipse scoring path.
 
-After the reviewer confirms the boundary, manual mode counts only painted coverage. Sample mode uses the 5th–95th percentile brightness band of a reviewer-painted reference plus adjustable tolerance; it does not infer a sunscreen type or UV protection. Optional automatic mode classifies relative luminance with an Otsu-derived threshold. Darker pixels can be consistent with absorption by some UV-filtering formulations, but a post-application image alone cannot distinguish sunscreen from melanin, hair, shadow, or every artifact. For a research endpoint, use registered clean-skin and post-application UV frames plus a fixed acquisition and product/camera calibration protocol. See [`docs/FACE-MAPPING-METHOD.md`](docs/FACE-MAPPING-METHOD.md).
+After the reviewer confirms the boundary, manual mode counts only painted coverage. Sample mode uses the median tone of each painted reference plus adjustable tolerance and connected region growth; it does not infer a sunscreen type or UV protection. Optional automatic mode classifies relative luminance with an Otsu-derived threshold. Darker pixels can be consistent with absorption by some UV-filtering formulations, but a post-application image alone cannot distinguish sunscreen from melanin, hair, shadow, or every artifact. For a research endpoint, use registered clean-skin and post-application UV frames plus a fixed acquisition and product/camera calibration protocol. See [`docs/FACE-MAPPING-METHOD.md`](docs/FACE-MAPPING-METHOD.md).
 
 The result is an educational/research image-segmentation estimate. It does **not** measure SPF, UVA balance, film thickness, protection duration, or clinical risk. Camera hardware, lighting, skin features, cosmetics, and sunscreen formula can all change the image. A high score is not proof that it is safe to remain in the sun.
 

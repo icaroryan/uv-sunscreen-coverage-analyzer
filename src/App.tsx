@@ -39,7 +39,6 @@ import {
   PointerEvent as ReactPointerEvent,
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
 } from 'react'
@@ -911,7 +910,8 @@ function AnalysisStage({
     const context = canvas.getContext('2d')
     if (!context) throw new Error('The browser could not create the overlay canvas context')
     context.clearRect(0, 0, canvas.width, canvas.height)
-    const overlay = createOverlayImageData(result.classes, canvas.width, canvas.height, overlayStrength / 100)
+    const sampling = mode === 'sample' && tool === 'sample'
+    const overlay = createOverlayImageData(result.classes, canvas.width, canvas.height, (sampling ? Math.min(35, overlayStrength) : overlayStrength) / 100)
     if (mode === 'sample' && tool === 'sample' && sampleMaskRef.current) {
       for (let i = 0; i < result.classes.length; i += 1) {
         if (sampleMaskRef.current[i] !== 1 || result.structuralMask[i] !== 1 || result.classes[i] === 3) continue
@@ -1315,7 +1315,7 @@ function AnalysisStage({
     const width = maxX - minX + 1
     const height = maxY - minY + 1
     const preview = context.createImageData(width, height)
-    const alpha = Math.round(255 * overlayStrength / 100)
+    const alpha = Math.round(255 * (mode === 'sample' && tool === 'sample' ? Math.min(35, overlayStrength) : overlayStrength) / 100)
     for (let y = minY; y <= maxY; y += 1) {
       for (let x = minX; x <= maxX; x += 1) {
         const sourceIndex = y * canvas.width + x
@@ -1986,7 +1986,7 @@ function MetricsPanel({
         {mode === 'sample' && <>
           <label className="control-title" htmlFor="sample-tolerance"><span>{t.sampleTolerance}</span><strong>±{sampleTolerance}</strong></label>
           <input id="sample-tolerance" className="range-control" type="range" min="0" max="80" value={sampleTolerance} disabled={!ready} onChange={(event) => onSampleTolerance(Number(event.target.value))} />
-          <p className="sample-status" role="status">{sample ? t.sampleDetails.replace('{count}', sample.count.toLocaleString(t.numberLocale)).replace('{min}', String(sample.min)).replace('{max}', String(sample.max)) : t.sampleMissing}</p>
+          <p className="sample-status" role="status">{sample ? t.sampleDetails.replace('{count}', sample.count.toLocaleString(t.numberLocale)) : t.sampleMissing}</p>
         </>}
       </section>
       <section className="score-card">
@@ -2057,37 +2057,18 @@ function MetricsPanel({
   )
 }
 
-function ReportDrawer({
-  open,
-  onClose,
-  metrics,
-  threshold,
-  sensitivity,
-  photo,
-  language,
-  t,
-  geometryMeta,
-  mode,
-  sample,
-  sampleTolerance,
-}: {
+export function ReportDrawer({ open, onClose, metrics, photo, language, t }: {
   open: boolean
   onClose: () => void
   metrics: CoverageMetrics
-  threshold: number
-  sensitivity: number
   photo: PhotoSource
   language: Language
   t: Dictionary
-  mode: CoverageMode
-  sample: CoverageSample | null
-  sampleTolerance: number
-  geometryMeta: GeometryReviewMeta | null
 }) {
-  const [participantId, setParticipantId] = useState('')
   const [toast, setToast] = useState('')
-  const recordedAt = useMemo(() => new Date(), [open])
+  const [copyFailed, setCopyFailed] = useState(false)
   const closeButtonRef = useRef<HTMLButtonElement>(null)
+  const textRef = useRef<HTMLTextAreaElement>(null)
 
   useEffect(() => {
     if (!open) return
@@ -2096,7 +2077,7 @@ function ReportDrawer({
     const grid = document.querySelector('.workspace-grid')
     header?.setAttribute('inert', '')
     grid?.setAttribute('inert', '')
-    window.setTimeout(() => closeButtonRef.current?.focus(), 0)
+    closeButtonRef.current?.focus()
     const listener = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose()
     }
@@ -2109,23 +2090,29 @@ function ReportDrawer({
     }
   }, [open, onClose])
 
+  useEffect(() => { setToast(''); setCopyFailed(false) }, [open])
+
   if (!open) return null
 
-  const report = createCoverageReport({
-    imageName: photo.name,
-    participantId,
-    recordedAt: recordedAt.toISOString(),
-    source: photo.isDemo ? 'simulated-demo' : 'local-image',
-    metrics, mode, sample, sampleTolerance, threshold, sensitivity,
-    faceGeometry: geometryMeta, language,
-    analysisDimensions: geometryMeta ? { width: geometryMeta.analysisWidth, height: geometryMeta.analysisHeight } : null,
-  })
+  const report = createCoverageReport({ imageName: photo.name, metrics })
+  const text = formatCoverageReport(report, 'txt', language)
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopyFailed(false)
+      setToast(t.reportCopied)
+    } catch {
+      setToast('')
+      setCopyFailed(true)
+      textRef.current?.focus()
+      textRef.current?.select()
+    }
+  }
 
   const download = (format: 'json' | 'csv' | 'txt') => {
     const content = formatCoverageReport(report, format, language)
     const mime = format === 'json' ? 'application/json' : format === 'csv' ? 'text/csv;charset=utf-8' : 'text/plain;charset=utf-8'
-    const blob = new Blob([content], { type: mime })
-    const url = URL.createObjectURL(blob)
+    const url = URL.createObjectURL(new Blob([content], { type: mime }))
     const link = document.createElement('a')
     link.href = url
     link.download = reportFilename(photo.name, format)
@@ -2134,37 +2121,25 @@ function ReportDrawer({
     link.remove()
     window.setTimeout(() => URL.revokeObjectURL(url), 1000)
     setToast(t.reportDownloaded)
-    window.setTimeout(() => setToast(''), 2200)
   }
 
   return (
     <div className="drawer-layer" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
-      <aside className="report-drawer" role="dialog" aria-modal="true" aria-labelledby="report-title">
+      <aside className="report-drawer simple-report" role="dialog" aria-modal="true" aria-labelledby="report-title">
         <div className="drawer-handle" />
         <header className="drawer-header">
-          <div><p className="section-eyebrow">Lume UV</p><h2 id="report-title">{t.reportTitle}</h2><p>{t.reportSubtitle}</p></div>
+          <div><h2 id="report-title">{t.reportTitle}</h2></div>
           <button ref={closeButtonRef} className="icon-button" onClick={onClose} aria-label={t.close}><X size={20} /></button>
         </header>
-        <div className="report-score">
-          <ScoreRing value={metrics.percentage} locale={t.numberLocale} small />
-          <div><span>{t.estimatedCoverage}</span><strong>{metrics.percentage.toLocaleString(t.numberLocale)}%</strong><small>{photo.isDemo ? t.sourceSample : t.sourceUpload}</small></div>
+        <textarea ref={textRef} className="report-text" value={text} readOnly aria-label={t.reportText} spellCheck={false} />
+        <button className="copy-report" onClick={copy}><Copy size={18} />{t.copyReport}</button>
+        {copyFailed && <p className="copy-fallback" role="alert">{t.copyReportFallback}</p>}
+        <div className="simple-downloads">
+          <button onClick={() => download('txt')}><Download size={15} />{t.downloadTxt}</button>
+          <button onClick={() => download('csv')}>CSV</button>
+          <button onClick={() => download('json')}>JSON</button>
         </div>
-        <div className="meta-row image-name report-image-name"><span>{t.imageName}</span><strong>{photo.name}</strong></div>
-        <AreaMeasurements metrics={metrics} t={t} />
-        <ZoneBars metrics={metrics} t={t} detailed />
-        <div className="report-meta">
-          <label>{t.participantId}<input value={participantId} onChange={(event) => setParticipantId(event.target.value)} placeholder={t.participantPlaceholder} /></label>
-          <div className="meta-row"><span>{t.recordedAt}</span><strong>{new Intl.DateTimeFormat(language === 'pt' ? 'pt-BR' : 'en-CA', { dateStyle: 'short', timeStyle: 'medium' }).format(recordedAt)}</strong></div>
-          <div className="meta-row"><span>{t.sourceType}</span><strong>{photo.isDemo ? t.sourceSample : t.sourceUpload}</strong></div>
-        </div>
-        <div className="interpretation-box"><FlaskConical size={19} /><div><strong>{t.interpretation}</strong><p>{t.interpretationBody}</p></div></div>
-        <div className="download-grid">
-          <button className="download-text" onClick={() => download('txt')}><FileDown size={19} /><span><strong>TXT</strong><small>{t.downloadTxt}</small></span><Download size={16} /></button>
-          <button onClick={() => download('json')}><FileDown size={19} /><span><strong>JSON</strong><small>{t.downloadJson}</small></span><Download size={16} /></button>
-          <button onClick={() => download('csv')}><FileDown size={19} /><span><strong>CSV</strong><small>{t.downloadCsv}</small></span><Download size={16} /></button>
-        </div>
-        <div className="export-privacy"><LockKeyhole size={15} />{t.exportPrivacy}</div>
-        {toast && <div className="toast" role="status"><Check size={16} />{toast}</div>}
+        {toast && <div className="report-feedback" role="status"><Check size={16} />{toast}</div>}
       </aside>
     </div>
   )
@@ -2192,7 +2167,6 @@ function Workspace({ language, onLanguage, t, photo, onBack, onFailure }: Worksp
   const [threshold, setThreshold] = useState(0)
   const [reportOpen, setReportOpen] = useState(false)
   const [reviewReady, setReviewReady] = useState(false)
-  const [geometryMeta, setGeometryMeta] = useState<GeometryReviewMeta | null>(null)
 
   const updateMetrics = useCallback((next: CoverageMetrics, nextThreshold: number, nextSample?: CoverageSample | null) => {
     setSample(nextSample ?? null)
@@ -2200,9 +2174,8 @@ function Workspace({ language, onLanguage, t, photo, onBack, onFailure }: Worksp
     setThreshold(nextThreshold)
   }, [])
 
-  const updateReviewState = useCallback((ready: boolean, meta: GeometryReviewMeta | null) => {
+  const updateReviewState = useCallback((ready: boolean) => {
     setReviewReady(ready)
-    setGeometryMeta(meta)
     if (!ready) {
       setMetrics(emptyMetrics)
       setThreshold(0)
@@ -2251,6 +2224,7 @@ function Workspace({ language, onLanguage, t, photo, onBack, onFailure }: Worksp
           onMode={(next) => {
             setMode(next)
             setTool(next === 'sample' ? 'sample' : 'covered')
+            if (next === 'sample') setBrushSize(8)
             setView('coverage')
           }}
           sample={sample}
@@ -2267,15 +2241,9 @@ function Workspace({ language, onLanguage, t, photo, onBack, onFailure }: Worksp
         open={reportOpen}
         onClose={() => setReportOpen(false)}
         metrics={metrics}
-        threshold={threshold}
-        sensitivity={sensitivity}
         photo={photo}
         language={language}
         t={t}
-        geometryMeta={geometryMeta}
-        mode={mode}
-        sample={sample}
-        sampleTolerance={sampleTolerance}
       />
     </div>
   )

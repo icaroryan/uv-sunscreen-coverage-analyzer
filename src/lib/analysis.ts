@@ -6,6 +6,7 @@ export interface CoverageSample {
   count: number
   min: number
   max: number
+  ranges: Array<{ min: number; max: number }>
 }
 
 export interface CoverageSelection {
@@ -48,29 +49,75 @@ export interface AnalysisMasks {
   exclusionMap?: Uint8Array
 }
 
-// Learn an intensity band from the selected skin only. Excluded anatomy and
-// reviewer-excluded artifacts never contribute to the reference sample.
-export function coverageSample(gray: Uint8Array, masks: AnalysisMasks, selection?: CoverageSelection, overrides?: Int8Array): CoverageSample | null {
+// Separate reference patches keep their own tone. Taking a median per patch
+// avoids learning a wide band from a stroke that crosses a bright/dark edge.
+export function coverageSample(gray: Uint8Array, masks: AnalysisMasks, width: number, selection?: CoverageSelection, overrides?: Int8Array): CoverageSample | null {
   if (selection?.mode !== 'sample' || !selection.sampleMask) return null
-  const histogram = new Uint32Array(256)
+  const selected = (i: number) => selection.sampleMask![i] === 1 && masks.structuralMask[i] === 1 && !(overrides && overrides[i] >= 2)
+  const visited = new Uint8Array(gray.length)
+  const queue = new Int32Array(gray.length)
+  const centers = new Set<number>()
   let count = 0
-  for (let i = 0; i < gray.length; i += 1) {
-    if (selection.sampleMask[i] !== 1 || masks.structuralMask[i] !== 1 || overrides?.[i] === 3) continue
-    histogram[gray[i]] += 1
-    count += 1
+  for (let seed = 0; seed < gray.length; seed += 1) {
+    if (visited[seed] || !selected(seed)) continue
+    const histogram = new Uint32Array(256)
+    let head = 0
+    let tail = 1
+    queue[0] = seed
+    visited[seed] = 1
+    while (head < tail) {
+      const i = queue[head++]
+      histogram[gray[i]] += 1
+      const x = i % width
+      for (let direction = 0; direction < 4; direction += 1) {
+        if ((direction === 0 && x === 0) || (direction === 1 && x === width - 1)) continue
+        const neighbor = i + (direction === 0 ? -1 : direction === 1 ? 1 : direction === 2 ? -width : width)
+        if (neighbor < 0 || neighbor >= gray.length || visited[neighbor] || !selected(neighbor)) continue
+        visited[neighbor] = 1
+        queue[tail++] = neighbor
+      }
+    }
+    count += tail
+    let cumulative = 0
+    for (let tone = 0; tone < 256; tone += 1) {
+      cumulative += histogram[tone]
+      if (cumulative >= Math.ceil(tail / 2)) { centers.add(tone); break }
+    }
   }
   if (!count) return null
-  const percentile = (fraction: number) => {
-    let cumulative = 0
-    const target = Math.max(1, Math.ceil(count * fraction))
-    for (let value = 0; value < 256; value += 1) {
-      cumulative += histogram[value]
-      if (cumulative >= target) return value
-    }
-    return 255
-  }
   const tolerance = Math.max(0, Math.min(80, selection.tolerance ?? 12))
-  return { count, min: Math.max(0, percentile(0.05) - tolerance), max: Math.min(255, percentile(0.95) + tolerance) }
+  const ranges = [...centers].sort((a, b) => a - b).map((tone) => ({ min: Math.max(0, tone - tolerance), max: Math.min(255, tone + tolerance) }))
+  return { count, min: ranges[0].min, max: ranges[ranges.length - 1].max, ranges }
+}
+
+// Grow only out of painted reference pixels. Similar pixels elsewhere stay
+// gaps until a reference is added there. Marked gaps and exclusions are walls.
+function growSampleCoverage(gray: Uint8Array, masks: AnalysisMasks, width: number, selection: CoverageSelection, sample: CoverageSample, overrides?: Int8Array) {
+  const covered = new Uint8Array(gray.length)
+  const allowed = new Uint8Array(256)
+  for (const range of sample.ranges) allowed.fill(1, range.min, range.max + 1)
+  const queue = new Int32Array(gray.length)
+  let head = 0
+  let tail = 0
+  for (let i = 0; i < gray.length; i += 1) {
+    if (selection.sampleMask?.[i] !== 1 || masks.structuralMask[i] !== 1 || (overrides && overrides[i] >= 2)) continue
+    covered[i] = 1
+    queue[tail++] = i
+  }
+  const edgeLimit = Math.max(4, selection.tolerance ?? 12)
+  while (head < tail) {
+    const i = queue[head++]
+    const x = i % width
+    for (let direction = 0; direction < 4; direction += 1) {
+      if ((direction === 0 && x === 0) || (direction === 1 && x === width - 1)) continue
+      const neighbor = i + (direction === 0 ? -1 : direction === 1 ? 1 : direction === 2 ? -width : width)
+      if (neighbor < 0 || neighbor >= gray.length || covered[neighbor] || masks.structuralMask[neighbor] !== 1) continue
+      if ((overrides && overrides[neighbor] >= 2) || !allowed[gray[neighbor]] || Math.abs(gray[neighbor] - gray[i]) > edgeLimit) continue
+      covered[neighbor] = 1
+      queue[tail++] = neighbor
+    }
+  }
+  return covered
 }
 
 const zoneKeys: ZoneKey[] = ['forehead', 'nose', 'leftCheek', 'rightCheek']
@@ -144,7 +191,8 @@ export function analyzeImageData(
   const autoThreshold = otsuThreshold(histogram, usefulPixels)
   const threshold = Math.max(28, Math.min(224, Math.round(autoThreshold + (sensitivity - 50) * 1.18)))
   const automaticClasses = new Uint8Array(length)
-  const sample = coverageSample(gray, masks, selection, overrides)
+  const sample = coverageSample(gray, masks, width, selection, overrides)
+  const sampleCoverage = sample ? growSampleCoverage(gray, masks, width, selection, sample, overrides) : null
 
   for (let i = 0; i < length; i += 1) {
     if (structuralMask[i] === 0) continue
@@ -153,7 +201,7 @@ export function analyzeImageData(
       continue
     }
     automaticClasses[i] = selection.mode === 'manual' ? 2
-      : selection.mode === 'sample' ? (sample && gray[i] >= sample.min && gray[i] <= sample.max ? 1 : 2)
+      : selection.mode === 'sample' ? (sampleCoverage?.[i] ? 1 : 2)
         : gray[i] <= threshold ? 1 : 2
   }
 
