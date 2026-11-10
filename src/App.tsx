@@ -44,11 +44,11 @@ import {
 } from 'react'
 import { dictionaries, Dictionary, Language } from './i18n'
 import { createCoverageReport, formatCoverageReport, reportFilename } from './lib/report'
+import { assistPaintRegion, createAssistGuide, fillPaintOutline } from './lib/assistedPaint'
 import {
   AnalysisResult,
   CoverageMetrics,
   CoverageMode,
-  CoverageSample,
   analyzeImageData,
   createOverlayImageData,
   detectGlareCandidates,
@@ -93,9 +93,7 @@ import {
 
 type Screen = 'home' | 'processing' | 'workspace'
 type ViewMode = 'original' | 'split' | 'coverage'
-type BrushTool = 'covered' | 'gap' | 'exclude' | 'restore' | 'sample'
-
-interface PaintSnapshot { overrides: Int8Array; sample: Int8Array }
+type BrushTool = 'covered' | 'gap' | 'exclude' | 'restore' | 'outline'
 
 interface GeometryReviewMeta {
   source: FaceGeometry['source']
@@ -829,8 +827,10 @@ interface AnalysisStageProps {
   onView: (view: ViewMode) => void
   sensitivity: number
   mode: CoverageMode
-  sampleTolerance: number
-  onMetrics: (metrics: CoverageMetrics, threshold: number, sample?: CoverageSample | null) => void
+  assistReach: number
+  onMetrics: (metrics: CoverageMetrics, threshold: number) => void
+  showGaps: boolean
+  outlineOnly: boolean
   overlayStrength: number
   tool: BrushTool
   onTool: (tool: BrushTool) => void
@@ -847,8 +847,10 @@ function AnalysisStage({
   onView,
   sensitivity,
   mode,
-  sampleTolerance,
+  assistReach,
   onMetrics,
+  showGaps,
+  outlineOnly,
   overlayStrength,
   tool,
   onTool,
@@ -864,10 +866,12 @@ function AnalysisStage({
   const imageDataRef = useRef<ImageData | null>(null)
   const analysisRef = useRef<AnalysisResult | null>(null)
   const overridesRef = useRef<Int8Array | null>(null)
-  const sampleMaskRef = useRef<Int8Array | null>(null)
-  const historyRef = useRef<PaintSnapshot[]>([])
-  const futureRef = useRef<PaintSnapshot[]>([])
-  const snapshotPaint = (): PaintSnapshot => ({ overrides: overridesRef.current!.slice(), sample: sampleMaskRef.current!.slice() })
+  const strokeMaskRef = useRef<Int8Array | null>(null)
+  const outlinePointsRef = useRef<Array<{ x: number; y: number }>>([])
+  const assistGuideRef = useRef<{ mask: Uint8Array; guide: ReturnType<typeof createAssistGuide> } | null>(null)
+  const historyRef = useRef<Int8Array[]>([])
+  const futureRef = useRef<Int8Array[]>([])
+  const snapshotPaint = () => overridesRef.current!.slice()
   const masksRef = useRef<ReturnType<typeof createFaceMasks> | null>(null)
   const geometryRef = useRef<FaceGeometry | null>(null)
   const geometryHistoryRef = useRef<FaceGeometry[]>([])
@@ -910,26 +914,19 @@ function AnalysisStage({
     const context = canvas.getContext('2d')
     if (!context) throw new Error('The browser could not create the overlay canvas context')
     context.clearRect(0, 0, canvas.width, canvas.height)
-    const sampling = mode === 'sample' && tool === 'sample'
-    const overlay = createOverlayImageData(result.classes, canvas.width, canvas.height, (sampling ? Math.min(35, overlayStrength) : overlayStrength) / 100)
-    if (mode === 'sample' && tool === 'sample' && sampleMaskRef.current) {
-      for (let i = 0; i < result.classes.length; i += 1) {
-        if (sampleMaskRef.current[i] !== 1 || result.structuralMask[i] !== 1 || result.classes[i] === 3) continue
-        overlay.data.set([247, 198, 69, 210], i * 4)
-      }
-    }
+    const overlay = createOverlayImageData(result.classes, canvas.width, canvas.height, overlayStrength / 100, { showGaps, outlineOnly })
     context.putImageData(overlay, 0, 0)
-  }, [overlayStrength, mode, tool])
+  }, [overlayStrength, showGaps, outlineOnly])
 
   const recalculate = useCallback(() => {
     const imageData = imageDataRef.current
     const masks = masksRef.current
     if (!imageData || !masks) return
     try {
-      const result = analyzeImageData(imageData, sensitivity, overridesRef.current ?? undefined, masks, { mode, sampleMask: sampleMaskRef.current ?? undefined, tolerance: sampleTolerance })
+      const result = analyzeImageData(imageData, sensitivity, overridesRef.current ?? undefined, masks, { mode })
       analysisRef.current = result
       renderOverlay(result)
-      if (acceptedRef.current) onMetrics(result.metrics, result.threshold, result.sample)
+      if (acceptedRef.current) onMetrics(result.metrics, result.threshold)
       else onMetrics(emptyMetrics, 0)
     } catch (cause) {
       onFailure({
@@ -944,7 +941,7 @@ function AnalysisStage({
         },
       })
     }
-  }, [onFailure, onMetrics, photo.name, renderOverlay, sensitivity, mode, sampleTolerance])
+  }, [onFailure, onMetrics, photo.name, renderOverlay, sensitivity, mode, assistReach])
 
   useEffect(() => {
     let cancelled = false
@@ -1024,7 +1021,8 @@ function AnalysisStage({
       }
       imageDataRef.current = imageData
       overridesRef.current = new Int8Array(width * height).fill(-1)
-      sampleMaskRef.current = new Int8Array(width * height).fill(-1)
+      strokeMaskRef.current = new Int8Array(width * height).fill(-1)
+      assistGuideRef.current = null
       historyRef.current = []
       futureRef.current = []
       setHistoryVersion((value) => value + 1)
@@ -1127,7 +1125,6 @@ function AnalysisStage({
     setGeometryHistoryVersion((value) => value + 1)
     masksRef.current = createFaceMasks(next, imageDimensions.width, imageDimensions.height)
     overridesRef.current?.fill(-1)
-    sampleMaskRef.current?.fill(-1)
     acceptedRef.current = false
     setBoundaryAccepted(false)
     setEditingBoundary(true)
@@ -1138,7 +1135,6 @@ function AnalysisStage({
 
   const clearPixelEditsForGeometry = () => {
     overridesRef.current?.fill(-1)
-    sampleMaskRef.current?.fill(-1)
     historyRef.current = []
     futureRef.current = []
     setHistoryVersion((value) => value + 1)
@@ -1273,7 +1269,6 @@ function AnalysisStage({
     geometryRef.current = next
     masksRef.current = createFaceMasks(next, imageDimensions.width, imageDimensions.height)
     overridesRef.current?.fill(-1)
-    sampleMaskRef.current?.fill(-1)
     historyRef.current = []
     futureRef.current = []
     geometryEditActiveRef.current = false
@@ -1315,7 +1310,7 @@ function AnalysisStage({
     const width = maxX - minX + 1
     const height = maxY - minY + 1
     const preview = context.createImageData(width, height)
-    const alpha = Math.round(255 * (mode === 'sample' && tool === 'sample' ? Math.min(35, overlayStrength) : overlayStrength) / 100)
+    const alpha = Math.round(255 * overlayStrength / 100)
     for (let y = minY; y <= maxY; y += 1) {
       for (let x = minX; x <= maxX; x += 1) {
         const sourceIndex = y * canvas.width + x
@@ -1324,14 +1319,12 @@ function AnalysisStage({
           : result.classes[sourceIndex]
         result.classes[sourceIndex] = kind
         const offset = ((y - minY) * width + x - minX) * 4
-        if (mode === 'sample' && tool === 'sample' && sampleMaskRef.current?.[sourceIndex] === 1 && result.structuralMask[sourceIndex] === 1 && kind !== 3) {
-          preview.data.set([247, 198, 69, 210], offset)
-        } else if (kind === 1) {
-          preview.data[offset] = 31; preview.data[offset + 1] = 207; preview.data[offset + 2] = 181; preview.data[offset + 3] = alpha
+        if (kind === 1) {
+          preview.data[offset] = 31; preview.data[offset + 1] = 207; preview.data[offset + 2] = 181; preview.data[offset + 3] = outlineOnly ? 210 : alpha
         } else if (kind === 2) {
-          preview.data[offset] = 250; preview.data[offset + 1] = 105; preview.data[offset + 2] = 91; preview.data[offset + 3] = alpha
+          preview.data[offset] = 250; preview.data[offset + 1] = 105; preview.data[offset + 2] = 91; preview.data[offset + 3] = showGaps ? alpha : 0
         } else if (kind === 3) {
-          preview.data[offset] = 185; preview.data[offset + 1] = 181; preview.data[offset + 2] = 193; preview.data[offset + 3] = Math.round(alpha * .65)
+          preview.data[offset] = 185; preview.data[offset + 1] = 181; preview.data[offset + 2] = 193; preview.data[offset + 3] = showGaps ? Math.round(alpha * .65) : 0
         }
       }
     }
@@ -1340,10 +1333,10 @@ function AnalysisStage({
 
   const paintSegment = (start: { x: number; y: number }, end: { x: number; y: number }) => {
     const result = analysisRef.current
-    const overrides = tool === 'sample' && mode === 'sample' ? sampleMaskRef.current : overridesRef.current
+    const overrides = overridesRef.current
     const canvas = overlayCanvasRef.current
     if (!result || !overrides || !canvas) return
-    const radius = brushSize / 2
+    const radius = tool === 'outline' ? .5 : brushSize / 2
     paintOverrideSegment(
       overrides,
       result.structuralMask,
@@ -1354,8 +1347,12 @@ function AnalysisStage({
       end.x,
       end.y,
       radius,
-      tool === 'sample' && mode === 'sample' ? 1 : brushValue(),
+      tool === 'outline' ? 1 : brushValue(),
     )
+    if (mode === 'assisted' && tool === 'covered' && strokeMaskRef.current) {
+      paintOverrideSegment(strokeMaskRef.current, result.structuralMask, canvas.width, canvas.height, start.x, start.y, end.x, end.y, radius, 1)
+    }
+    if (tool === 'outline') outlinePointsRef.current.push(end)
     refreshPaintPreview(start, end, radius)
   }
 
@@ -1397,6 +1394,8 @@ function AnalysisStage({
     if (historyRef.current.length > 20) historyRef.current.shift()
     futureRef.current = []
     setHistoryVersion((value) => value + 1)
+    strokeMaskRef.current?.fill(-1)
+    outlinePointsRef.current = [point]
     drawingRef.current = true
     drawingPointerRef.current = event.pointerId
     lastPaintPointRef.current = point
@@ -1405,9 +1404,37 @@ function AnalysisStage({
 
   const stopDrawing = (event?: ReactPointerEvent<HTMLDivElement>) => {
     if (!drawingRef.current || (event && drawingPointerRef.current !== event.pointerId)) return
+    if (event?.type === 'pointercancel') {
+      const previous = historyRef.current.pop()
+      if (previous) overridesRef.current = previous
+      drawingRef.current = false
+      drawingPointerRef.current = null
+      lastPaintPointRef.current = null
+      outlinePointsRef.current = []
+      setHistoryVersion((value) => value + 1)
+      recalculate()
+      return
+    }
+    const finalPoint = event ? toCanvasPoint(event.clientX, event.clientY) : null
+    if (finalPoint && lastPaintPointRef.current) paintSegment(lastPaintPointRef.current, finalPoint)
     drawingRef.current = false
     drawingPointerRef.current = null
     lastPaintPointRef.current = null
+    const image = imageDataRef.current
+    const masks = masksRef.current
+    const overrides = overridesRef.current
+    if (image && masks && overrides) {
+      if (tool === 'outline') {
+        fillPaintOutline(overrides, masks.structuralMask, image.width, image.height, outlinePointsRef.current)
+      } else if (mode === 'assisted' && tool === 'covered' && strokeMaskRef.current) {
+        if (assistGuideRef.current?.mask !== masks.structuralMask) {
+          assistGuideRef.current = { mask: masks.structuralMask, guide: createAssistGuide(image, masks) }
+        }
+        const region = assistPaintRegion(assistGuideRef.current.guide, masks, strokeMaskRef.current, overrides, assistReach)
+        for (let i = 0; i < region.length; i += 1) if (region[i]) overrides[i] = 1
+      }
+    }
+    outlinePointsRef.current = []
     recalculate()
   }
 
@@ -1584,8 +1611,7 @@ function AnalysisStage({
     const previous = historyRef.current.pop()
     if (!previous || !overridesRef.current) return
     futureRef.current.push(snapshotPaint())
-    overridesRef.current = previous.overrides
-    sampleMaskRef.current = previous.sample
+    overridesRef.current = previous
     setHistoryVersion((value) => value + 1)
     recalculate()
   }
@@ -1594,8 +1620,7 @@ function AnalysisStage({
     const next = futureRef.current.pop()
     if (!next || !overridesRef.current) return
     historyRef.current.push(snapshotPaint())
-    overridesRef.current = next.overrides
-    sampleMaskRef.current = next.sample
+    overridesRef.current = next
     setHistoryVersion((value) => value + 1)
     recalculate()
   }
@@ -1604,7 +1629,6 @@ function AnalysisStage({
     if (!overridesRef.current) return
     historyRef.current.push(snapshotPaint())
     overridesRef.current.fill(-1)
-    sampleMaskRef.current?.fill(-1)
     futureRef.current = []
     setHistoryVersion((value) => value + 1)
     recalculate()
@@ -1617,7 +1641,7 @@ function AnalysisStage({
     ['restore', RotateCcw, mode === 'automatic' ? t.restoreAuto : t.restoreBase],
   ]
 
-  if (mode === 'sample') toolOptions.unshift(['sample', Paintbrush, t.sampleBrush])
+  toolOptions.splice(1, 0, ['outline', MousePointer2, t.outlineFill])
 
   return (
     <section className="analysis-stage" aria-label={t.analysis}>
@@ -1824,13 +1848,13 @@ function AnalysisStage({
         )}
         {(editingBoundary || view !== 'original') && (
           <div className={`canvas-corner-label ${editingBoundary ? 'boundary-hint' : ''}`}><MousePointer2 size={13} />{
-            editingBoundary ? t.boundaryCanvasHint : view === 'split' ? t.compareHint : t.canvasHint
+            editingBoundary ? t.boundaryCanvasHint : view === 'split' ? t.compareHint : tool === 'outline' ? t.outlineHelp : mode === 'assisted' && tool === 'covered' ? t.assistCanvasHint : t.canvasHint
           }</div>
         )}
         <div className="canvas-legend">
           <span><i className="swatch covered" />{t.appearsCovered}</span>
-          <span><i className="swatch gap" />{t.noVisibleCoverage}</span>
-          <span><i className="swatch ignored" />{t.excluded}</span>
+          {showGaps && <span><i className="swatch gap" />{t.noVisibleCoverage}</span>}
+          <span>{showGaps ? t.excluded : t.originalSkin}</span>
         </div>
       </div>
 
@@ -1855,15 +1879,6 @@ function AnalysisStage({
             disabled={!boundaryAccepted}
             title={t.glareAssistHint}
           ><Sparkles size={18} /><span>{t.glareAssist}</span></button>
-          {mode === 'sample' && <button className="clear-sample" disabled={!boundaryAccepted} onClick={() => {
-            if (!sampleMaskRef.current || !overridesRef.current) return
-            historyRef.current.push(snapshotPaint())
-            sampleMaskRef.current.fill(-1)
-            futureRef.current = []
-            setHistoryVersion((value) => value + 1)
-            recalculate()
-          }}>{t.clearSample}</button>}
-
         </div>
         <div className="brush-control">
           <span>{t.brushSize}</span>
@@ -1939,14 +1954,17 @@ function MetricsPanel({
   onSensitivity,
   overlayStrength,
   onOverlay,
+  showGaps,
+  onShowGaps,
+  outlineOnly,
+  onOutlineOnly,
   threshold,
   onExport,
   ready,
   mode,
   onMode,
-  sample,
-  sampleTolerance,
-  onSampleTolerance,
+  assistReach,
+  onAssistReach,
 }: {
   metrics: CoverageMetrics
   t: Dictionary
@@ -1954,14 +1972,17 @@ function MetricsPanel({
   onSensitivity: (value: number) => void
   overlayStrength: number
   onOverlay: (value: number) => void
+  showGaps: boolean
+  onShowGaps: (value: boolean) => void
+  outlineOnly: boolean
+  onOutlineOnly: (value: boolean) => void
   threshold: number
   onExport: () => void
   ready: boolean
   mode: CoverageMode
   onMode: (mode: CoverageMode) => void
-  sample: CoverageSample | null
-  sampleTolerance: number
-  onSampleTolerance: (value: number) => void
+  assistReach: number
+  onAssistReach: (value: number) => void
 }) {
   const interpretation = mode !== 'automatic'
     ? [t.selectedCoverage, t.selectedCoverageBody, 'mixed']
@@ -1971,22 +1992,22 @@ function MetricsPanel({
       ? [t.mixedCoverage, t.mixedCoverageBody, 'mixed']
       : [t.lowCoverage, t.lowCoverageBody, 'low']
 
-  const canExport = ready && (mode !== 'sample' || sample !== null)
+  const canExport = ready
 
   return (
     <aside className="metrics-panel">
       <section className="panel-section coverage-method">
         <h2>{t.coverageMethod}</h2>
         <div className="mode-options" role="group" aria-label={t.coverageMethod}>
-          {([['manual', t.manualMode], ['sample', t.sampleMode], ['automatic', t.automaticMode]] as const).map(([value, label]) => (
+          {([['manual', t.manualMode], ['assisted', t.assistedMode], ['automatic', t.automaticMode]] as const).map(([value, label]) => (
             <button key={value} disabled={!ready} aria-pressed={mode === value} className={mode === value ? 'active' : ''} onClick={() => onMode(value)}>{label}</button>
           ))}
         </div>
-        <p>{mode === 'manual' ? t.manualHelp : mode === 'sample' ? t.sampleHelp : t.automaticHelp}</p>
-        {mode === 'sample' && <>
-          <label className="control-title" htmlFor="sample-tolerance"><span>{t.sampleTolerance}</span><strong>±{sampleTolerance}</strong></label>
-          <input id="sample-tolerance" className="range-control" type="range" min="0" max="80" value={sampleTolerance} disabled={!ready} onChange={(event) => onSampleTolerance(Number(event.target.value))} />
-          <p className="sample-status" role="status">{sample ? t.sampleDetails.replace('{count}', sample.count.toLocaleString(t.numberLocale)) : t.sampleMissing}</p>
+        <p>{mode === 'manual' ? t.manualHelp : mode === 'assisted' ? t.assistHelp : t.automaticHelp}</p>
+        {mode === 'assisted' && <>
+          <label className="control-title" htmlFor="assist-reach"><span>{t.assistReach}</span><strong>±{assistReach}</strong></label>
+          <input id="assist-reach" className="range-control" type="range" min="4" max="64" value={assistReach} disabled={!ready} onChange={(event) => onAssistReach(Number(event.target.value))} />
+
         </>}
       </section>
       <section className="score-card">
@@ -2042,17 +2063,21 @@ function MetricsPanel({
             disabled={!ready}
             className="range-control"
             type="range"
-            min="30"
+            min="0"
             max="85"
             value={overlayStrength}
             onChange={(event) => onOverlay(Number(event.target.value))}
             aria-label={t.overlay}
           />
+          <div className="overlay-options">
+            <label><input type="checkbox" checked={showGaps} disabled={!ready} onChange={(event) => onShowGaps(event.target.checked)} />{t.showGaps}</label>
+            <label><input type="checkbox" checked={outlineOnly} disabled={!ready} onChange={(event) => onOutlineOnly(event.target.checked)} />{t.outlinesOnly}</label>
+          </div>
         </div>
       </section>
 
       <div className="review-note"><Info size={17} /><span>{t.reviewOutline}</span></div>
-      <button className="export-cta" onClick={onExport} disabled={!canExport}>{!ready ? t.confirmBoundaryToExport : !canExport ? t.sampleMissing : t.exportReport}<ArrowRight size={18} /></button>
+      <button className="export-cta" onClick={onExport} disabled={!canExport}>{!ready ? t.confirmBoundaryToExport : t.exportReport}<ArrowRight size={18} /></button>
     </aside>
   )
 }
@@ -2157,19 +2182,19 @@ interface WorkspaceProps {
 function Workspace({ language, onLanguage, t, photo, onBack, onFailure }: WorkspaceProps) {
   const [view, setView] = useState<ViewMode>('coverage')
   const [tool, setTool] = useState<BrushTool>('covered')
-  const [brushSize, setBrushSize] = useState(24)
-  const [mode, setMode] = useState<CoverageMode>('manual')
-  const [sampleTolerance, setSampleTolerance] = useState(12)
-  const [sample, setSample] = useState<CoverageSample | null>(null)
+  const [brushSize, setBrushSize] = useState(12)
+  const [mode, setMode] = useState<CoverageMode>('assisted')
+  const [assistReach, setAssistReach] = useState(24)
+  const [showGaps, setShowGaps] = useState(false)
+  const [outlineOnly, setOutlineOnly] = useState(false)
   const [sensitivity, setSensitivity] = useState(58)
-  const [overlayStrength, setOverlayStrength] = useState(58)
+  const [overlayStrength, setOverlayStrength] = useState(40)
   const [metrics, setMetrics] = useState<CoverageMetrics>(emptyMetrics)
   const [threshold, setThreshold] = useState(0)
   const [reportOpen, setReportOpen] = useState(false)
   const [reviewReady, setReviewReady] = useState(false)
 
-  const updateMetrics = useCallback((next: CoverageMetrics, nextThreshold: number, nextSample?: CoverageSample | null) => {
-    setSample(nextSample ?? null)
+  const updateMetrics = useCallback((next: CoverageMetrics, nextThreshold: number) => {
     setMetrics(next)
     setThreshold(nextThreshold)
   }, [])
@@ -2205,8 +2230,10 @@ function Workspace({ language, onLanguage, t, photo, onBack, onFailure }: Worksp
           onView={setView}
           sensitivity={sensitivity}
           mode={mode}
-          sampleTolerance={sampleTolerance}
+          assistReach={assistReach}
           onMetrics={updateMetrics}
+          showGaps={showGaps}
+          outlineOnly={outlineOnly}
           overlayStrength={overlayStrength}
           tool={tool}
           onTool={setTool}
@@ -2223,15 +2250,18 @@ function Workspace({ language, onLanguage, t, photo, onBack, onFailure }: Worksp
           mode={mode}
           onMode={(next) => {
             setMode(next)
-            setTool(next === 'sample' ? 'sample' : 'covered')
-            if (next === 'sample') setBrushSize(8)
+            setTool('covered')
+            setBrushSize(next === 'assisted' ? 12 : 24)
             setView('coverage')
           }}
-          sample={sample}
-          sampleTolerance={sampleTolerance}
-          onSampleTolerance={setSampleTolerance}
+          assistReach={assistReach}
+          onAssistReach={setAssistReach}
           overlayStrength={overlayStrength}
           onOverlay={setOverlayStrength}
+          showGaps={showGaps}
+          onShowGaps={setShowGaps}
+          outlineOnly={outlineOnly}
+          onOutlineOnly={setOutlineOnly}
           threshold={threshold}
           onExport={() => setReportOpen(true)}
           ready={reviewReady}

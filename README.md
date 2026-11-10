@@ -13,9 +13,10 @@ A bilingual, privacy-first UV sunscreen coverage visualizer. Lume UV turns a fac
 - Smooth display/mask parity, topology-safe drag backoff, exact displayed-pixel keyboard nudging, and independent undo/redo for boundary edits.
 - Landmark-derived face masks and anatomical zones in the same intrinsic pixel grid as the UV analysis.
 - Original, split comparison, and coverage-map views.
-- Manual coverage painting by default: unselected usable skin is a gap; anatomy/artifact exclusions never count as gaps.
-- Sample-based coverage: matching grows from a small painted reference, stops at edges/gaps/exclusions, and supports additional references for separate regions; automatic thresholding remains optional.
-- Live sampling, threshold, and overlay controls.
+- Assisted painting by default: a stroke commits a solid nearby region, with each fill independently undoable. Unmarked usable skin remains a gap; anatomy/artifact exclusions never count as gaps.
+- Outline & fill closes a freehand region and fills its interior; direct painting and automatic thresholding remain optional.
+- Paint over the original photo colors with gap tint off by default; switch to outlines only for boundary review.
+- Adjustable fill reach for the next stroke, plus threshold and overlay controls.
 - 1×–8× focal zoom, hand/Space panning, and intrinsic 1–96 px brush sizing.
 - Continuous brush corrections for visible coverage, gaps, and excluded artifacts; local Restore automatic plus undo/redo.
 - Reviewer-triggered likely-glare exclusion that never silently counts a bright reflection as covered.
@@ -40,7 +41,7 @@ npm run test
 npm run build
 ```
 
-The project includes focused tests for thresholding, dynamic control promotion, fixed-control deformation, sampled-curve continuity, render/mask parity, topology safety, feature exclusions, viewport math, exact coverage math, continuous brush masking, local restore, and glare-candidate conservatism.
+The project includes focused tests for thresholding, dynamic control promotion, fixed-control deformation, sampled-curve continuity, render/mask parity, topology safety, feature exclusions, viewport math, exact coverage math, continuous brush masking, solid assisted regions under image grain, spatial fill limits, freehand outline filling, transparent/outline-only overlays, local restore, and glare-candidate conservatism.
 
 ## Deploy
 
@@ -52,7 +53,7 @@ See [`DEPLOYMENT.md`](DEPLOYMENT.md) for Vercel dashboard and CLI instructions, 
 
 The app first detects facial landmarks on the oriented analysis canvas. It traces the detected face oval and subtracts only the ocular openings and vermilion-lip surface, preserving eyelid, medial-canthal, and philtrum skin for review. Multiple faces require an explicit selection. Failed detections enter a clearly labeled manual contour workflow—there is no automatic centered-ellipse scoring path.
 
-After the reviewer confirms the boundary, manual mode counts only painted coverage. Sample mode uses the median tone of each painted reference plus adjustable tolerance and connected region growth; it does not infer a sunscreen type or UV protection. Optional automatic mode classifies relative luminance with an Otsu-derived threshold. Darker pixels can be consistent with absorption by some UV-filtering formulations, but a post-application image alone cannot distinguish sunscreen from melanin, hair, shadow, or every artifact. For a research endpoint, use registered clean-skin and post-application UV frames plus a fixed acquisition and product/camera calibration protocol. See [`docs/FACE-MAPPING-METHOD.md`](docs/FACE-MAPPING-METHOD.md).
+After the reviewer confirms the boundary, assisted mode grows a local, filled region from each stroke on a texture-smoothed guide and commits it as editable coverage. A spatial limit, appearance checks, anatomical exclusions, and marked gaps constrain the fill. Outline & fill directly fills a reviewer-drawn shape. Manual mode counts only directly painted coverage. Optional automatic mode classifies relative luminance with an Otsu-derived threshold. Darker pixels can be consistent with absorption by some UV-filtering formulations, but a post-application image alone cannot distinguish sunscreen from melanin, hair, shadow, or every artifact. For a research endpoint, use registered clean-skin and post-application UV frames plus a fixed acquisition and product/camera calibration protocol. See [`docs/FACE-MAPPING-METHOD.md`](docs/FACE-MAPPING-METHOD.md).
 
 The result is an educational/research image-segmentation estimate. It does **not** measure SPF, UVA balance, film thickness, protection duration, or clinical risk. Camera hardware, lighting, skin features, cosmetics, and sunscreen formula can all change the image. A high score is not proof that it is safe to remain in the sun.
 

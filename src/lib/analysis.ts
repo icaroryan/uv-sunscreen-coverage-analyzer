@@ -1,19 +1,8 @@
 export type PixelKind = 0 | 1 | 2 | 3
 export type ZoneKey = 'forehead' | 'nose' | 'leftCheek' | 'rightCheek'
-export type CoverageMode = 'manual' | 'sample' | 'automatic'
+export type CoverageMode = 'manual' | 'assisted' | 'automatic'
 
-export interface CoverageSample {
-  count: number
-  min: number
-  max: number
-  ranges: Array<{ min: number; max: number }>
-}
-
-export interface CoverageSelection {
-  mode: CoverageMode
-  sampleMask?: Int8Array
-  tolerance?: number
-}
+export interface CoverageSelection { mode: CoverageMode }
 
 export interface ZoneMetric {
   covered: number
@@ -35,7 +24,6 @@ export interface CoverageMetrics {
 }
 
 export interface AnalysisResult {
-  sample: CoverageSample | null
   classes: Uint8Array
   automaticClasses: Uint8Array
   structuralMask: Uint8Array
@@ -47,77 +35,6 @@ export interface AnalysisMasks {
   structuralMask: Uint8Array
   zoneMap: Uint8Array
   exclusionMap?: Uint8Array
-}
-
-// Separate reference patches keep their own tone. Taking a median per patch
-// avoids learning a wide band from a stroke that crosses a bright/dark edge.
-export function coverageSample(gray: Uint8Array, masks: AnalysisMasks, width: number, selection?: CoverageSelection, overrides?: Int8Array): CoverageSample | null {
-  if (selection?.mode !== 'sample' || !selection.sampleMask) return null
-  const selected = (i: number) => selection.sampleMask![i] === 1 && masks.structuralMask[i] === 1 && !(overrides && overrides[i] >= 2)
-  const visited = new Uint8Array(gray.length)
-  const queue = new Int32Array(gray.length)
-  const centers = new Set<number>()
-  let count = 0
-  for (let seed = 0; seed < gray.length; seed += 1) {
-    if (visited[seed] || !selected(seed)) continue
-    const histogram = new Uint32Array(256)
-    let head = 0
-    let tail = 1
-    queue[0] = seed
-    visited[seed] = 1
-    while (head < tail) {
-      const i = queue[head++]
-      histogram[gray[i]] += 1
-      const x = i % width
-      for (let direction = 0; direction < 4; direction += 1) {
-        if ((direction === 0 && x === 0) || (direction === 1 && x === width - 1)) continue
-        const neighbor = i + (direction === 0 ? -1 : direction === 1 ? 1 : direction === 2 ? -width : width)
-        if (neighbor < 0 || neighbor >= gray.length || visited[neighbor] || !selected(neighbor)) continue
-        visited[neighbor] = 1
-        queue[tail++] = neighbor
-      }
-    }
-    count += tail
-    let cumulative = 0
-    for (let tone = 0; tone < 256; tone += 1) {
-      cumulative += histogram[tone]
-      if (cumulative >= Math.ceil(tail / 2)) { centers.add(tone); break }
-    }
-  }
-  if (!count) return null
-  const tolerance = Math.max(0, Math.min(80, selection.tolerance ?? 12))
-  const ranges = [...centers].sort((a, b) => a - b).map((tone) => ({ min: Math.max(0, tone - tolerance), max: Math.min(255, tone + tolerance) }))
-  return { count, min: ranges[0].min, max: ranges[ranges.length - 1].max, ranges }
-}
-
-// Grow only out of painted reference pixels. Similar pixels elsewhere stay
-// gaps until a reference is added there. Marked gaps and exclusions are walls.
-function growSampleCoverage(gray: Uint8Array, masks: AnalysisMasks, width: number, selection: CoverageSelection, sample: CoverageSample, overrides?: Int8Array) {
-  const covered = new Uint8Array(gray.length)
-  const allowed = new Uint8Array(256)
-  for (const range of sample.ranges) allowed.fill(1, range.min, range.max + 1)
-  const queue = new Int32Array(gray.length)
-  let head = 0
-  let tail = 0
-  for (let i = 0; i < gray.length; i += 1) {
-    if (selection.sampleMask?.[i] !== 1 || masks.structuralMask[i] !== 1 || (overrides && overrides[i] >= 2)) continue
-    covered[i] = 1
-    queue[tail++] = i
-  }
-  const edgeLimit = Math.max(4, selection.tolerance ?? 12)
-  while (head < tail) {
-    const i = queue[head++]
-    const x = i % width
-    for (let direction = 0; direction < 4; direction += 1) {
-      if ((direction === 0 && x === 0) || (direction === 1 && x === width - 1)) continue
-      const neighbor = i + (direction === 0 ? -1 : direction === 1 ? 1 : direction === 2 ? -width : width)
-      if (neighbor < 0 || neighbor >= gray.length || covered[neighbor] || masks.structuralMask[neighbor] !== 1) continue
-      if ((overrides && overrides[neighbor] >= 2) || !allowed[gray[neighbor]] || Math.abs(gray[neighbor] - gray[i]) > edgeLimit) continue
-      covered[neighbor] = 1
-      queue[tail++] = neighbor
-    }
-  }
-  return covered
 }
 
 const zoneKeys: ZoneKey[] = ['forehead', 'nose', 'leftCheek', 'rightCheek']
@@ -191,8 +108,6 @@ export function analyzeImageData(
   const autoThreshold = otsuThreshold(histogram, usefulPixels)
   const threshold = Math.max(28, Math.min(224, Math.round(autoThreshold + (sensitivity - 50) * 1.18)))
   const automaticClasses = new Uint8Array(length)
-  const sample = coverageSample(gray, masks, width, selection, overrides)
-  const sampleCoverage = sample ? growSampleCoverage(gray, masks, width, selection, sample, overrides) : null
 
   for (let i = 0; i < length; i += 1) {
     if (structuralMask[i] === 0) continue
@@ -200,9 +115,7 @@ export function analyzeImageData(
       automaticClasses[i] = 3
       continue
     }
-    automaticClasses[i] = selection.mode === 'manual' ? 2
-      : selection.mode === 'sample' ? (sampleCoverage?.[i] ? 1 : 2)
-        : gray[i] <= threshold ? 1 : 2
+    automaticClasses[i] = selection.mode !== 'automatic' ? 2 : gray[i] <= threshold ? 1 : 2
   }
 
   // Remove only truly isolated threshold noise. Broad or connected findings are
@@ -236,7 +149,6 @@ export function analyzeImageData(
   }
 
   return {
-    sample,
     classes,
     automaticClasses: cleanedAutomatic,
     structuralMask,
@@ -450,6 +362,7 @@ export function createOverlayImageData(
   width: number,
   height: number,
   opacity: number,
+  options: { showGaps?: boolean; outlineOnly?: boolean } = {},
 ) {
   const image = new ImageData(width, height)
   const alpha = Math.round(255 * opacity)
@@ -460,19 +373,25 @@ export function createOverlayImageData(
         image.data[offset] = 31
         image.data[offset + 1] = 207
         image.data[offset + 2] = 181
-        image.data[offset + 3] = alpha
+        {
+          const x = i % width
+          const y = Math.floor(i / width)
+          const edge = x < 2 || x >= width - 2 || y < 2 || y >= height - 2
+            || classes[i - 2] !== 1 || classes[i + 2] !== 1 || classes[i - width * 2] !== 1 || classes[i + width * 2] !== 1
+          image.data[offset + 3] = edge ? Math.max(alpha, 210) : options.outlineOnly ? 0 : alpha
+        }
         break
       case 2:
         image.data[offset] = 250
         image.data[offset + 1] = 105
         image.data[offset + 2] = 91
-        image.data[offset + 3] = alpha
+        image.data[offset + 3] = options.showGaps ? alpha : 0
         break
       case 3:
         image.data[offset] = 185
         image.data[offset + 1] = 181
         image.data[offset + 2] = 193
-        image.data[offset + 3] = Math.round(alpha * 0.65)
+        image.data[offset + 3] = options.showGaps ? Math.round(alpha * 0.65) : 0
         break
       default:
         image.data[offset + 3] = 0

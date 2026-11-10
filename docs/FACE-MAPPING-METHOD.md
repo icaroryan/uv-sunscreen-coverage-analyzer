@@ -1,4 +1,4 @@
-# Facial mapping method — Lume UV v11
+# Facial mapping method — Lume UV v12
 
 ## What changed
 
@@ -12,15 +12,17 @@ The browser now runs the self-hosted MediaPipe Face Landmarker float16 v1 model 
 
 If two or more faces are present, no face is selected automatically. The reviewer chooses a numbered outline. If no face is detected, quantitative output remains locked while an explicit manual contour is shown. In all cases a reviewer must confirm the overlay before metrics or export are enabled.
 
-## Coverage selection and area accounting (v11)
+## Coverage selection and area accounting (v12)
 
-Manual painting is the default. Only covered overrides count as applied; all other usable face pixels count as gaps. Anatomical and reviewer exclusions are removed from both covered and gap areas.
+Assisted painting is the default. A covered stroke is first painted explicitly, then expanded into a nearby solid region when the pointer is released. The resulting binary mask is committed as covered overrides. Subsequent strokes do not reinterpret earlier regions. Each stroke/fill is one undo step; cancellation restores the previous mask. Manual mode keeps direct brush painting without expansion.
 
-Sample mode uses a separate reviewer-painted reference mask (yellow in the sample tool). Each 4-connected reference patch learns its own median of rounded RGB luminance (`0.299R + 0.587G + 0.114B`), avoiding the previous broad percentile interval. The matching intervals extend those medians by adjustable tolerance (default 12, range 0–80 intensity levels), clipped to 0–255.
+The assistant builds a cached guide at approximately 240 cells on the shorter image dimension by averaging eligible skin pixels, followed by two local Gaussian passes. Major tone differences above 32 levels are not averaged together. Each current stroke learns a median guide tone, with fill reach controlling the accepted tone interval (default ±24; range 4–64). Four-connected growth also limits adjacent tone changes to `max(8, 0.65 × reach)`. A rounded spatial neighborhood around the stroke limits expansion to `face guide width × (0.15 + reach / 240)`, with a six-cell minimum. This prevents long shaded strokes from enabling similarly colored skin across the whole face.
 
-Coverage grows only from the painted reference pixels, through 4-connected eligible skin whose tone falls in a learned interval. Neighboring tone differences above `max(4, tolerance)` stop growth at abrupt edges. Anatomical exclusions and reviewer-marked gaps/artifacts are barriers. Similar but disconnected skin remains a gap until the reviewer adds another reference there. Separate samples can teach different tones without classifying the entire brightness interval between them. Selected reference pixels remain covered unless manually marked as a gap/excluded. This is a conservative segmentation heuristic; connected similar skin can still require manual correction.
+Disk closing (approximately two guide cells) rounds the region and closes fine texture perforations. Enclosed holes up to 64 guide cells are filled; larger unmarked islands remain. Anatomical exclusions and reviewer-marked gaps/artifacts act as barriers. A final seeded connectivity pass prevents cleanup from creating unrelated components across a barrier. Bilinear interpolation followed by a hard 0.5 threshold projects the region back onto the original analysis grid; exact facial and reviewer exclusions are applied again. There are no fractional coverage labels: each eligible pixel is either covered or a gap, and the displayed mask is the one counted in measurements.
 
-No threshold cleanup runs in manual or sample mode. No valid sample means no inferred coverage and export stays disabled. Brush corrections override the learned result; reviewer gaps and excluded artifacts never train the reference. Sample strokes and corrections share undo/redo, and changing the face geometry clears both. The sample brush starts at 8 px and the coverage overlay is softened while sampling so the source patch remains visible.
+The default 12 px brush can add short interior strokes. Additional strokes extend a region. Fill reach affects the next stroke; existing coverage stays fixed. Gap and artifact brushes trim the committed coverage. Appearance can be ambiguous, so the outline tool offers a deterministic alternative: draw a closed freehand contour (release closes it), then fill its full interior using pixel-center scanlines. The fill is clipped to reviewed skin and preserves structural and artifact exclusions. It can deliberately replace earlier gap marks inside the drawn region.
+
+The editor preserves the photo's original RGB appearance. Unmarked skin and excluded anatomy have transparent overlays by default; only covered regions are highlighted, with a boundary stroke. Optional gap tint restores the full class map. Outline-only review removes the highlight interior without changing classification, metrics, or export. The confirmed anatomy toolbar moves away from the forehead to keep the image clear while painting.
 
 Optional automatic mode retains Otsu thresholding and isolated-noise cleanup.
 
@@ -66,7 +68,7 @@ A single reflected-UV frame cannot reliably distinguish bare or thinly protected
 - Model: MediaPipe Face Landmarker float16 v1.
 - Model SHA-256: `64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff`.
 - Detection gates: face detection 0.42, face presence 0.42, tracking 0.50; these are engineering defaults and must be validated and preregistered for a study.
-- Input cap: 1400 pixels on the longest side; the report records analysis dimensions.
+- Input cap: 1400 pixels on the longest side; all measurements use this analysis grid.
 - A raw pass is attempted first; a contrast-stretched, geometry-preserving pass is used only after zero raw detections.
 
 MediaPipe documents 478 3D landmarks, but its model is intended primarily for ordinary RGB selfie/AR use. UV imagery is a domain shift; detection success is not clinical validation. See the [official Face Landmarker guide](https://developers.google.com/edge/mediapipe/solutions/vision/face_landmarker) and [Face Mesh V2 model card](https://storage.googleapis.com/mediapipe-assets/Model%20Card%20MediaPipe%20Face%20Mesh%20V2.pdf).
