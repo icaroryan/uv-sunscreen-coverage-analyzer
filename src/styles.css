@@ -2772,3 +2772,38 @@ a {
   }
   .smart-boundary-actions { scroll-behavior: auto; }
 }
+
+/* Reviewer-selected coverage and explicit pixel-area accounting. */
+.coverage-method h2, .area-measurements h2 { margin: 0 0 12px; font-size: 14px; }
+.mode-options { display: flex; flex-wrap: wrap; gap: 6px; }
+.mode-options button, .clear-sample { padding: 9px 10px; border: 1px solid #d8d4cb; border-radius: 8px; background: white; color: #514e55; font-size: 11px; cursor: pointer; }
+.mode-options button.active { border-color: var(--mint-deep); background: #e0f4ed; color: #155e4d; font-weight: 700; }
+.mode-options button:disabled, .clear-sample:disabled { opacity: .5; cursor: default; }
+.coverage-method > p, .area-measurements p { margin: 12px 0 0; color: #69656c; font-size: 11px; line-height: 1.6; }
+.coverage-method .control-title { margin-top: 14px; }
+.coverage-method .sample-status { color: #746025; }
+.area-measurements dl { margin: 0; }
+.area-measurements dl > div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 7px 0; border-bottom: 1px solid #e8e4dc; font-size: 12px; }
+.area-measurements dt { color: #69656c; }
+.area-measurements dd { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.area-measurements dd small { font-weight: 400; }
+.area-measurements .area-percentage { color: #155e4d; }
+.area-measurements > small { display: block; margin-top: 8px; color: #827d85; font-size: 10px; line-height: 1.5; }
+.report-drawer > .area-measurements { margin: 0 0 24px; }
+.image-name strong { max-width: 65%; overflow-wrap: anywhere; }
+.download-grid .download-text { grid-column: 1 / -1; border-color: #79bfa9; background: #edf8f3; }
+.analysis-stage { grid-template-rows: 54px minmax(0, 1fr) auto; }
+.tool-group { flex-wrap: wrap; overflow: visible; }
+.tool-dock { gap: 10px; }
+.clear-sample { padding: 8px 10px; font-size: 10px; }
+.tool-button.tool-sample.active { background: #fff1be; border-color: #d4a436; color: #6a5015; }
+@media (max-width: 1000px) {
+  .analysis-stage { grid-template-rows: 54px minmax(480px, 1fr) auto; }
+}
+@media (max-width: 680px) {
+  .tool-dock { grid-template-rows: auto 40px 38px; }
+  .tool-group { row-gap: 3px; }
+}
+.score-ring > span strong { font-size: 28px; }
+.score-ring.small > span strong { font-size: 22px; }
+.report-image-name { margin-bottom: 20px; padding-bottom: 14px; border-bottom: 1px solid #ddd8d0; }

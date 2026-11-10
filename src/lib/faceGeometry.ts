@@ -52,6 +52,7 @@ export interface FaceGeometry {
 export interface FaceMasks {
   structuralMask: Uint8Array
   zoneMap: Uint8Array
+  exclusionMap: Uint8Array
 }
 
 export const SMOOTH_CONTOUR_SUBDIVISIONS = 6
@@ -198,6 +199,7 @@ export function validateGeometry(
 
 export function createFaceMasks(geometry: FaceGeometry, width: number, height: number): FaceMasks {
   const structuralMask = new Uint8Array(width * height)
+  const exclusionMap = new Uint8Array(width * height)
   const zoneMap = new Uint8Array(width * height)
   const faceOval = sampleSmoothContour(geometry.faceOval)
   const leftEye = sampleSmoothContour(geometry.leftEye)
@@ -238,19 +240,20 @@ export function createFaceMasks(geometry: FaceGeometry, width: number, height: n
         }
       }
     }
-    for (const feature of exclusions) {
+    for (const [featureIndex, feature] of exclusions.entries()) {
       for (const [startX, endX] of scanlineSpans(feature, ny, width, minX, maxX)) {
         for (let x = startX; x <= endX; x += 1) {
           const index = y * width + x
           if (structuralMask[index] === 1) {
             structuralMask[index] = 3
+            exclusionMap[index] = featureIndex < 2 ? 1 : featureIndex === 2 ? 2 : 3
             zoneMap[index] = 0
           }
         }
       }
     }
   }
-  return { structuralMask, zoneMap }
+  return { structuralMask, zoneMap, exclusionMap }
 }
 
 function scanlineSpans(

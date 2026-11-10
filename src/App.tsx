@@ -44,9 +44,12 @@ import {
   useState,
 } from 'react'
 import { dictionaries, Dictionary, Language } from './i18n'
+import { createCoverageReport, formatCoverageReport, reportFilename } from './lib/report'
 import {
   AnalysisResult,
   CoverageMetrics,
+  CoverageMode,
+  CoverageSample,
   analyzeImageData,
   createOverlayImageData,
   detectGlareCandidates,
@@ -91,7 +94,9 @@ import {
 
 type Screen = 'home' | 'processing' | 'workspace'
 type ViewMode = 'original' | 'split' | 'coverage'
-type BrushTool = 'covered' | 'gap' | 'exclude' | 'restore'
+type BrushTool = 'covered' | 'gap' | 'exclude' | 'restore' | 'sample'
+
+interface PaintSnapshot { overrides: Int8Array; sample: Int8Array }
 
 interface GeometryReviewMeta {
   source: FaceGeometry['source']
@@ -379,7 +384,7 @@ function ProcessingScreen({ photo, t, onCancel, progressStep }: { photo: PhotoSo
   )
 }
 
-function ScoreRing({ value, small = false }: { value: number; small?: boolean }) {
+function ScoreRing({ value, small = false, locale = 'en-CA' }: { value: number; small?: boolean; locale?: string }) {
   const circumference = 2 * Math.PI * 52
   const offset = circumference - (value / 100) * circumference
   return (
@@ -389,12 +394,16 @@ function ScoreRing({ value, small = false }: { value: number; small?: boolean })
         <circle className="score-value" cx="60" cy="60" r="52" strokeDasharray={circumference} strokeDashoffset={offset} />
         <path className="score-break" d="M60 0v17" />
       </svg>
-      <span><strong>{value}</strong><small>%</small></span>
+      <span><strong>{value.toLocaleString(locale)}</strong><small>%</small></span>
     </div>
   )
 }
 
 const emptyMetrics: CoverageMetrics = {
+  faceTotal: 0,
+  eyes: 0,
+  lips: 0,
+  otherExcluded: 0,
   covered: 0,
   gaps: 0,
   ignored: 0,
@@ -820,7 +829,9 @@ interface AnalysisStageProps {
   view: ViewMode
   onView: (view: ViewMode) => void
   sensitivity: number
-  onMetrics: (metrics: CoverageMetrics, threshold: number) => void
+  mode: CoverageMode
+  sampleTolerance: number
+  onMetrics: (metrics: CoverageMetrics, threshold: number, sample?: CoverageSample | null) => void
   overlayStrength: number
   tool: BrushTool
   onTool: (tool: BrushTool) => void
@@ -836,6 +847,8 @@ function AnalysisStage({
   view,
   onView,
   sensitivity,
+  mode,
+  sampleTolerance,
   onMetrics,
   overlayStrength,
   tool,
@@ -852,8 +865,10 @@ function AnalysisStage({
   const imageDataRef = useRef<ImageData | null>(null)
   const analysisRef = useRef<AnalysisResult | null>(null)
   const overridesRef = useRef<Int8Array | null>(null)
-  const historyRef = useRef<Int8Array[]>([])
-  const futureRef = useRef<Int8Array[]>([])
+  const sampleMaskRef = useRef<Int8Array | null>(null)
+  const historyRef = useRef<PaintSnapshot[]>([])
+  const futureRef = useRef<PaintSnapshot[]>([])
+  const snapshotPaint = (): PaintSnapshot => ({ overrides: overridesRef.current!.slice(), sample: sampleMaskRef.current!.slice() })
   const masksRef = useRef<ReturnType<typeof createFaceMasks> | null>(null)
   const geometryRef = useRef<FaceGeometry | null>(null)
   const geometryHistoryRef = useRef<FaceGeometry[]>([])
@@ -896,18 +911,25 @@ function AnalysisStage({
     const context = canvas.getContext('2d')
     if (!context) throw new Error('The browser could not create the overlay canvas context')
     context.clearRect(0, 0, canvas.width, canvas.height)
-    context.putImageData(createOverlayImageData(result.classes, canvas.width, canvas.height, overlayStrength / 100), 0, 0)
-  }, [overlayStrength])
+    const overlay = createOverlayImageData(result.classes, canvas.width, canvas.height, overlayStrength / 100)
+    if (mode === 'sample' && tool === 'sample' && sampleMaskRef.current) {
+      for (let i = 0; i < result.classes.length; i += 1) {
+        if (sampleMaskRef.current[i] !== 1 || result.structuralMask[i] !== 1 || result.classes[i] === 3) continue
+        overlay.data.set([247, 198, 69, 210], i * 4)
+      }
+    }
+    context.putImageData(overlay, 0, 0)
+  }, [overlayStrength, mode, tool])
 
   const recalculate = useCallback(() => {
     const imageData = imageDataRef.current
     const masks = masksRef.current
     if (!imageData || !masks) return
     try {
-      const result = analyzeImageData(imageData, sensitivity, overridesRef.current ?? undefined, masks)
+      const result = analyzeImageData(imageData, sensitivity, overridesRef.current ?? undefined, masks, { mode, sampleMask: sampleMaskRef.current ?? undefined, tolerance: sampleTolerance })
       analysisRef.current = result
       renderOverlay(result)
-      if (acceptedRef.current) onMetrics(result.metrics, result.threshold)
+      if (acceptedRef.current) onMetrics(result.metrics, result.threshold, result.sample)
       else onMetrics(emptyMetrics, 0)
     } catch (cause) {
       onFailure({
@@ -922,7 +944,7 @@ function AnalysisStage({
         },
       })
     }
-  }, [onFailure, onMetrics, photo.name, renderOverlay, sensitivity])
+  }, [onFailure, onMetrics, photo.name, renderOverlay, sensitivity, mode, sampleTolerance])
 
   useEffect(() => {
     let cancelled = false
@@ -1002,6 +1024,7 @@ function AnalysisStage({
       }
       imageDataRef.current = imageData
       overridesRef.current = new Int8Array(width * height).fill(-1)
+      sampleMaskRef.current = new Int8Array(width * height).fill(-1)
       historyRef.current = []
       futureRef.current = []
       setHistoryVersion((value) => value + 1)
@@ -1104,6 +1127,7 @@ function AnalysisStage({
     setGeometryHistoryVersion((value) => value + 1)
     masksRef.current = createFaceMasks(next, imageDimensions.width, imageDimensions.height)
     overridesRef.current?.fill(-1)
+    sampleMaskRef.current?.fill(-1)
     acceptedRef.current = false
     setBoundaryAccepted(false)
     setEditingBoundary(true)
@@ -1114,6 +1138,7 @@ function AnalysisStage({
 
   const clearPixelEditsForGeometry = () => {
     overridesRef.current?.fill(-1)
+    sampleMaskRef.current?.fill(-1)
     historyRef.current = []
     futureRef.current = []
     setHistoryVersion((value) => value + 1)
@@ -1248,6 +1273,7 @@ function AnalysisStage({
     geometryRef.current = next
     masksRef.current = createFaceMasks(next, imageDimensions.width, imageDimensions.height)
     overridesRef.current?.fill(-1)
+    sampleMaskRef.current?.fill(-1)
     historyRef.current = []
     futureRef.current = []
     geometryEditActiveRef.current = false
@@ -1298,7 +1324,9 @@ function AnalysisStage({
           : result.classes[sourceIndex]
         result.classes[sourceIndex] = kind
         const offset = ((y - minY) * width + x - minX) * 4
-        if (kind === 1) {
+        if (mode === 'sample' && tool === 'sample' && sampleMaskRef.current?.[sourceIndex] === 1 && result.structuralMask[sourceIndex] === 1 && kind !== 3) {
+          preview.data.set([247, 198, 69, 210], offset)
+        } else if (kind === 1) {
           preview.data[offset] = 31; preview.data[offset + 1] = 207; preview.data[offset + 2] = 181; preview.data[offset + 3] = alpha
         } else if (kind === 2) {
           preview.data[offset] = 250; preview.data[offset + 1] = 105; preview.data[offset + 2] = 91; preview.data[offset + 3] = alpha
@@ -1312,7 +1340,7 @@ function AnalysisStage({
 
   const paintSegment = (start: { x: number; y: number }, end: { x: number; y: number }) => {
     const result = analysisRef.current
-    const overrides = overridesRef.current
+    const overrides = tool === 'sample' && mode === 'sample' ? sampleMaskRef.current : overridesRef.current
     const canvas = overlayCanvasRef.current
     if (!result || !overrides || !canvas) return
     const radius = brushSize / 2
@@ -1326,7 +1354,7 @@ function AnalysisStage({
       end.x,
       end.y,
       radius,
-      brushValue(),
+      tool === 'sample' && mode === 'sample' ? 1 : brushValue(),
     )
     refreshPaintPreview(start, end, radius)
   }
@@ -1365,7 +1393,7 @@ function AnalysisStage({
     const point = toCanvasPoint(event.clientX, event.clientY)
     if (!point) return
     event.currentTarget.setPointerCapture(event.pointerId)
-    historyRef.current.push(overridesRef.current.slice())
+    historyRef.current.push(snapshotPaint())
     if (historyRef.current.length > 20) historyRef.current.shift()
     futureRef.current = []
     setHistoryVersion((value) => value + 1)
@@ -1494,7 +1522,7 @@ function AnalysisStage({
       setEditorNotice(t.noGlareFound)
       return
     }
-    historyRef.current.push(overrides.slice())
+    historyRef.current.push(snapshotPaint())
     if (historyRef.current.length > 20) historyRef.current.shift()
     futureRef.current = []
     for (let index = 0; index < candidates.length; index += 1) {
@@ -1555,8 +1583,9 @@ function AnalysisStage({
   const undo = () => {
     const previous = historyRef.current.pop()
     if (!previous || !overridesRef.current) return
-    futureRef.current.push(overridesRef.current.slice())
-    overridesRef.current = previous
+    futureRef.current.push(snapshotPaint())
+    overridesRef.current = previous.overrides
+    sampleMaskRef.current = previous.sample
     setHistoryVersion((value) => value + 1)
     recalculate()
   }
@@ -1564,16 +1593,18 @@ function AnalysisStage({
   const redo = () => {
     const next = futureRef.current.pop()
     if (!next || !overridesRef.current) return
-    historyRef.current.push(overridesRef.current.slice())
-    overridesRef.current = next
+    historyRef.current.push(snapshotPaint())
+    overridesRef.current = next.overrides
+    sampleMaskRef.current = next.sample
     setHistoryVersion((value) => value + 1)
     recalculate()
   }
 
   const reset = () => {
     if (!overridesRef.current) return
-    historyRef.current.push(overridesRef.current.slice())
+    historyRef.current.push(snapshotPaint())
     overridesRef.current.fill(-1)
+    sampleMaskRef.current?.fill(-1)
     futureRef.current = []
     setHistoryVersion((value) => value + 1)
     recalculate()
@@ -1583,8 +1614,10 @@ function AnalysisStage({
     ['covered', Paintbrush, t.markCovered],
     ['gap', EyeOff, t.markGap],
     ['exclude', Eraser, t.exclude],
-    ['restore', RotateCcw, t.restoreAuto],
+    ['restore', RotateCcw, mode === 'automatic' ? t.restoreAuto : t.restoreBase],
   ]
+
+  if (mode === 'sample') toolOptions.unshift(['sample', Paintbrush, t.sampleBrush])
 
   return (
     <section className="analysis-stage" aria-label={t.analysis}>
@@ -1822,6 +1855,15 @@ function AnalysisStage({
             disabled={!boundaryAccepted}
             title={t.glareAssistHint}
           ><Sparkles size={18} /><span>{t.glareAssist}</span></button>
+          {mode === 'sample' && <button className="clear-sample" disabled={!boundaryAccepted} onClick={() => {
+            if (!sampleMaskRef.current || !overridesRef.current) return
+            historyRef.current.push(snapshotPaint())
+            sampleMaskRef.current.fill(-1)
+            futureRef.current = []
+            setHistoryVersion((value) => value + 1)
+            recalculate()
+          }}>{t.clearSample}</button>}
+
         </div>
         <div className="brush-control">
           <span>{t.brushSize}</span>
@@ -1874,6 +1916,22 @@ function ZoneBars({ metrics, t, detailed = false }: { metrics: CoverageMetrics; 
   )
 }
 
+function AreaMeasurements({ metrics, t }: { metrics: CoverageMetrics; t: Dictionary }) {
+  const rows = [
+    [t.totalArea, metrics.faceTotal], [t.eyeArea, metrics.eyes],
+    [t.lipArea, metrics.lips], [t.otherExclusions, metrics.otherExcluded],
+    [t.usefulArea, metrics.total], [t.appliedArea, metrics.covered],
+    [t.gapArea, metrics.gaps],
+  ] as const
+  return <div className="area-measurements">
+    <h2>{t.areaMeasurements}</h2>
+    <dl>{rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value.toLocaleString(t.numberLocale)} <small>px²</small></dd></div>)}
+      <div className="area-percentage"><dt>{t.appliedPercentage}</dt><dd>{metrics.percentage.toLocaleString(t.numberLocale)}%</dd></div>
+    </dl>
+    <p>{t.areaExplanation}</p><small>{t.areaUnits}</small>
+  </div>
+}
+
 function MetricsPanel({
   metrics,
   t,
@@ -1884,6 +1942,11 @@ function MetricsPanel({
   threshold,
   onExport,
   ready,
+  mode,
+  onMode,
+  sample,
+  sampleTolerance,
+  onSampleTolerance,
 }: {
   metrics: CoverageMetrics
   t: Dictionary
@@ -1894,15 +1957,38 @@ function MetricsPanel({
   threshold: number
   onExport: () => void
   ready: boolean
+  mode: CoverageMode
+  onMode: (mode: CoverageMode) => void
+  sample: CoverageSample | null
+  sampleTolerance: number
+  onSampleTolerance: (value: number) => void
 }) {
-  const interpretation = metrics.percentage >= 82
+  const interpretation = mode !== 'automatic'
+    ? [t.selectedCoverage, t.selectedCoverageBody, 'mixed']
+    : metrics.percentage >= 82
     ? [t.strongCoverage, t.strongCoverageBody, 'good']
     : metrics.percentage >= 58
       ? [t.mixedCoverage, t.mixedCoverageBody, 'mixed']
       : [t.lowCoverage, t.lowCoverageBody, 'low']
 
+  const canExport = ready && (mode !== 'sample' || sample !== null)
+
   return (
     <aside className="metrics-panel">
+      <section className="panel-section coverage-method">
+        <h2>{t.coverageMethod}</h2>
+        <div className="mode-options" role="group" aria-label={t.coverageMethod}>
+          {([['manual', t.manualMode], ['sample', t.sampleMode], ['automatic', t.automaticMode]] as const).map(([value, label]) => (
+            <button key={value} disabled={!ready} aria-pressed={mode === value} className={mode === value ? 'active' : ''} onClick={() => onMode(value)}>{label}</button>
+          ))}
+        </div>
+        <p>{mode === 'manual' ? t.manualHelp : mode === 'sample' ? t.sampleHelp : t.automaticHelp}</p>
+        {mode === 'sample' && <>
+          <label className="control-title" htmlFor="sample-tolerance"><span>{t.sampleTolerance}</span><strong>±{sampleTolerance}</strong></label>
+          <input id="sample-tolerance" className="range-control" type="range" min="0" max="80" value={sampleTolerance} disabled={!ready} onChange={(event) => onSampleTolerance(Number(event.target.value))} />
+          <p className="sample-status" role="status">{sample ? t.sampleDetails.replace('{count}', sample.count.toLocaleString(t.numberLocale)).replace('{min}', String(sample.min)).replace('{max}', String(sample.max)) : t.sampleMissing}</p>
+        </>}
+      </section>
       <section className="score-card">
         {!ready ? (
           <div className="metrics-lock">
@@ -1916,16 +2002,18 @@ function MetricsPanel({
                 <p className="panel-eyebrow">{t.estimatedCoverage}</p>
                 <div className={`assessment-pill ${interpretation[2]}`}><CircleCheck size={14} />{interpretation[0]}</div>
               </div>
-              <ScoreRing value={metrics.percentage} />
+              <ScoreRing value={metrics.percentage} locale={t.numberLocale} />
             </div>
             <p className="assessment-copy">{interpretation[1]}</p>
             <div className="pixel-summary">
-              <span><i className="swatch covered" /><strong>{metrics.percentage}%</strong>{t.appearsCovered}</span>
-              <span><i className="swatch gap" /><strong>{100 - metrics.percentage}%</strong>{t.noVisibleCoverage}</span>
+              <span><i className="swatch covered" /><strong>{metrics.percentage.toLocaleString(t.numberLocale)}%</strong>{t.appearsCovered}</span>
+              <span><i className="swatch gap" /><strong>{(metrics.total ? Math.round(metrics.gaps / metrics.total * 10000) / 100 : 0).toLocaleString(t.numberLocale)}%</strong>{t.noVisibleCoverage}</span>
             </div>
           </>
         )}
       </section>
+
+      {ready && <section className="panel-section"><AreaMeasurements metrics={metrics} t={t} /></section>}
 
       <section className="panel-section">
         <div className="panel-heading"><h2>{t.zones}</h2><span>4</span></div>
@@ -1933,18 +2021,21 @@ function MetricsPanel({
       </section>
 
       <section className="panel-section controls-section">
-        <div className="control-title"><span><SlidersHorizontal size={17} />{t.sensitivity}</span><strong>{threshold}</strong></div>
-        <input
-          disabled={!ready}
-          className="range-control sensitivity-range"
-          type="range"
-          min="25"
-          max="75"
-          value={sensitivity}
-          onChange={(event) => onSensitivity(Number(event.target.value))}
-          aria-label={t.sensitivity}
-        />
-        <div className="range-labels"><span>{t.sensitivityLow}</span><span>{t.sensitivityHigh}</span></div>
+        {mode === 'automatic' && <>
+          <div className="control-title"><span><SlidersHorizontal size={17} />{t.sensitivity}</span><strong>{threshold}</strong></div>
+          <input
+            disabled={!ready}
+            className="range-control sensitivity-range"
+            type="range"
+            min="25"
+            max="75"
+            value={sensitivity}
+            onChange={(event) => onSensitivity(Number(event.target.value))}
+            aria-label={t.sensitivity}
+          />
+          <div className="range-labels"><span>{t.sensitivityLow}</span><span>{t.sensitivityHigh}</span></div>
+
+        </>}
         <div className="overlay-control">
           <div className="control-title"><span><Eye size={17} />{t.overlay}</span><strong>{overlayStrength}%</strong></div>
           <input
@@ -1961,7 +2052,7 @@ function MetricsPanel({
       </section>
 
       <div className="review-note"><Info size={17} /><span>{t.reviewOutline}</span></div>
-      <button className="export-cta" onClick={onExport} disabled={!ready}>{ready ? t.exportReport : t.confirmBoundaryToExport}<ArrowRight size={18} /></button>
+      <button className="export-cta" onClick={onExport} disabled={!canExport}>{!ready ? t.confirmBoundaryToExport : !canExport ? t.sampleMissing : t.exportReport}<ArrowRight size={18} /></button>
     </aside>
   )
 }
@@ -1976,6 +2067,9 @@ function ReportDrawer({
   language,
   t,
   geometryMeta,
+  mode,
+  sample,
+  sampleTolerance,
 }: {
   open: boolean
   onClose: () => void
@@ -1985,6 +2079,9 @@ function ReportDrawer({
   photo: PhotoSource
   language: Language
   t: Dictionary
+  mode: CoverageMode
+  sample: CoverageSample | null
+  sampleTolerance: number
   geometryMeta: GeometryReviewMeta | null
 }) {
   const [participantId, setParticipantId] = useState('')
@@ -2014,48 +2111,24 @@ function ReportDrawer({
 
   if (!open) return null
 
-  const report = {
-    product: 'Lume UV',
-    version: '6.0',
-    algorithmVersion: 'landmark-mask-v6-filled-feature-and-custom-exclusions',
+  const report = createCoverageReport({
+    imageName: photo.name,
+    participantId,
     recordedAt: recordedAt.toISOString(),
-    participantId: participantId || null,
     source: photo.isDemo ? 'simulated-demo' : 'local-image',
-    estimate: {
-      visibleCoveragePercentage: metrics.percentage,
-      coveredPixels: metrics.covered,
-      gapPixels: metrics.gaps,
-      excludedPixels: metrics.ignored,
-      zones: Object.fromEntries(Object.entries(metrics.zones).map(([key, value]) => [key, value.percentage])),
-    },
-    settings: { threshold, sensitivity },
-    faceGeometry: geometryMeta,
-    limitation: t.exportLimitation,
-  }
+    metrics, mode, sample, sampleTolerance, threshold, sensitivity,
+    faceGeometry: geometryMeta, language,
+    analysisDimensions: geometryMeta ? { width: geometryMeta.analysisWidth, height: geometryMeta.analysisHeight } : null,
+  })
 
-  const download = (format: 'json' | 'csv') => {
-    let content = JSON.stringify(report, null, 2)
-    let mime = 'application/json'
-    if (format === 'csv') {
-      const headers = ['participant_id', 'recorded_at', 'overall_pct', 'forehead_pct', 'nose_philtrum_pct', 'left_cheek_pct', 'right_cheek_chin_pct', 'threshold']
-      const values = [
-        participantId,
-        report.recordedAt,
-        metrics.percentage,
-        metrics.zones.forehead.percentage,
-        metrics.zones.nose.percentage,
-        metrics.zones.leftCheek.percentage,
-        metrics.zones.rightCheek.percentage,
-        threshold,
-      ]
-      content = `${headers.join(',')}\n${values.map((value) => `"${String(value).replaceAll('"', '""')}"`).join(',')}\n`
-      mime = 'text/csv'
-    }
+  const download = (format: 'json' | 'csv' | 'txt') => {
+    const content = formatCoverageReport(report, format, language)
+    const mime = format === 'json' ? 'application/json' : format === 'csv' ? 'text/csv;charset=utf-8' : 'text/plain;charset=utf-8'
     const blob = new Blob([content], { type: mime })
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = `lume-uv-${participantId || 'report'}.${format}`
+    link.download = reportFilename(photo.name, format)
     document.body.appendChild(link)
     link.click()
     link.remove()
@@ -2073,9 +2146,11 @@ function ReportDrawer({
           <button ref={closeButtonRef} className="icon-button" onClick={onClose} aria-label={t.close}><X size={20} /></button>
         </header>
         <div className="report-score">
-          <ScoreRing value={metrics.percentage} small />
-          <div><span>{t.estimatedCoverage}</span><strong>{metrics.percentage}%</strong><small>{photo.isDemo ? t.sourceSample : t.sourceUpload}</small></div>
+          <ScoreRing value={metrics.percentage} locale={t.numberLocale} small />
+          <div><span>{t.estimatedCoverage}</span><strong>{metrics.percentage.toLocaleString(t.numberLocale)}%</strong><small>{photo.isDemo ? t.sourceSample : t.sourceUpload}</small></div>
         </div>
+        <div className="meta-row image-name report-image-name"><span>{t.imageName}</span><strong>{photo.name}</strong></div>
+        <AreaMeasurements metrics={metrics} t={t} />
         <ZoneBars metrics={metrics} t={t} detailed />
         <div className="report-meta">
           <label>{t.participantId}<input value={participantId} onChange={(event) => setParticipantId(event.target.value)} placeholder={t.participantPlaceholder} /></label>
@@ -2084,6 +2159,7 @@ function ReportDrawer({
         </div>
         <div className="interpretation-box"><FlaskConical size={19} /><div><strong>{t.interpretation}</strong><p>{t.interpretationBody}</p></div></div>
         <div className="download-grid">
+          <button className="download-text" onClick={() => download('txt')}><FileDown size={19} /><span><strong>TXT</strong><small>{t.downloadTxt}</small></span><Download size={16} /></button>
           <button onClick={() => download('json')}><FileDown size={19} /><span><strong>JSON</strong><small>{t.downloadJson}</small></span><Download size={16} /></button>
           <button onClick={() => download('csv')}><FileDown size={19} /><span><strong>CSV</strong><small>{t.downloadCsv}</small></span><Download size={16} /></button>
         </div>
@@ -2107,6 +2183,9 @@ function Workspace({ language, onLanguage, t, photo, onBack, onFailure }: Worksp
   const [view, setView] = useState<ViewMode>('coverage')
   const [tool, setTool] = useState<BrushTool>('covered')
   const [brushSize, setBrushSize] = useState(24)
+  const [mode, setMode] = useState<CoverageMode>('manual')
+  const [sampleTolerance, setSampleTolerance] = useState(12)
+  const [sample, setSample] = useState<CoverageSample | null>(null)
   const [sensitivity, setSensitivity] = useState(58)
   const [overlayStrength, setOverlayStrength] = useState(58)
   const [metrics, setMetrics] = useState<CoverageMetrics>(emptyMetrics)
@@ -2115,7 +2194,8 @@ function Workspace({ language, onLanguage, t, photo, onBack, onFailure }: Worksp
   const [reviewReady, setReviewReady] = useState(false)
   const [geometryMeta, setGeometryMeta] = useState<GeometryReviewMeta | null>(null)
 
-  const updateMetrics = useCallback((next: CoverageMetrics, nextThreshold: number) => {
+  const updateMetrics = useCallback((next: CoverageMetrics, nextThreshold: number, nextSample?: CoverageSample | null) => {
+    setSample(nextSample ?? null)
     setMetrics(next)
     setThreshold(nextThreshold)
   }, [])
@@ -2151,6 +2231,8 @@ function Workspace({ language, onLanguage, t, photo, onBack, onFailure }: Worksp
           view={view}
           onView={setView}
           sensitivity={sensitivity}
+          mode={mode}
+          sampleTolerance={sampleTolerance}
           onMetrics={updateMetrics}
           overlayStrength={overlayStrength}
           tool={tool}
@@ -2165,6 +2247,15 @@ function Workspace({ language, onLanguage, t, photo, onBack, onFailure }: Worksp
           t={t}
           sensitivity={sensitivity}
           onSensitivity={setSensitivity}
+          mode={mode}
+          onMode={(next) => {
+            setMode(next)
+            setTool(next === 'sample' ? 'sample' : 'covered')
+            setView('coverage')
+          }}
+          sample={sample}
+          sampleTolerance={sampleTolerance}
+          onSampleTolerance={setSampleTolerance}
           overlayStrength={overlayStrength}
           onOverlay={setOverlayStrength}
           threshold={threshold}
@@ -2182,6 +2273,9 @@ function Workspace({ language, onLanguage, t, photo, onBack, onFailure }: Worksp
         language={language}
         t={t}
         geometryMeta={geometryMeta}
+        mode={mode}
+        sample={sample}
+        sampleTolerance={sampleTolerance}
       />
     </div>
   )

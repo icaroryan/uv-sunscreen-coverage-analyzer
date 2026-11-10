@@ -1,5 +1,18 @@
 export type PixelKind = 0 | 1 | 2 | 3
 export type ZoneKey = 'forehead' | 'nose' | 'leftCheek' | 'rightCheek'
+export type CoverageMode = 'manual' | 'sample' | 'automatic'
+
+export interface CoverageSample {
+  count: number
+  min: number
+  max: number
+}
+
+export interface CoverageSelection {
+  mode: CoverageMode
+  sampleMask?: Int8Array
+  tolerance?: number
+}
 
 export interface ZoneMetric {
   covered: number
@@ -8,6 +21,10 @@ export interface ZoneMetric {
 }
 
 export interface CoverageMetrics {
+  faceTotal: number
+  eyes: number
+  lips: number
+  otherExcluded: number
   covered: number
   gaps: number
   ignored: number
@@ -17,6 +34,7 @@ export interface CoverageMetrics {
 }
 
 export interface AnalysisResult {
+  sample: CoverageSample | null
   classes: Uint8Array
   automaticClasses: Uint8Array
   structuralMask: Uint8Array
@@ -27,6 +45,32 @@ export interface AnalysisResult {
 export interface AnalysisMasks {
   structuralMask: Uint8Array
   zoneMap: Uint8Array
+  exclusionMap?: Uint8Array
+}
+
+// Learn an intensity band from the selected skin only. Excluded anatomy and
+// reviewer-excluded artifacts never contribute to the reference sample.
+export function coverageSample(gray: Uint8Array, masks: AnalysisMasks, selection?: CoverageSelection, overrides?: Int8Array): CoverageSample | null {
+  if (selection?.mode !== 'sample' || !selection.sampleMask) return null
+  const histogram = new Uint32Array(256)
+  let count = 0
+  for (let i = 0; i < gray.length; i += 1) {
+    if (selection.sampleMask[i] !== 1 || masks.structuralMask[i] !== 1 || overrides?.[i] === 3) continue
+    histogram[gray[i]] += 1
+    count += 1
+  }
+  if (!count) return null
+  const percentile = (fraction: number) => {
+    let cumulative = 0
+    const target = Math.max(1, Math.ceil(count * fraction))
+    for (let value = 0; value < 256; value += 1) {
+      cumulative += histogram[value]
+      if (cumulative >= target) return value
+    }
+    return 255
+  }
+  const tolerance = Math.max(0, Math.min(80, selection.tolerance ?? 12))
+  return { count, min: Math.max(0, percentile(0.05) - tolerance), max: Math.min(255, percentile(0.95) + tolerance) }
 }
 
 const zoneKeys: ZoneKey[] = ['forehead', 'nose', 'leftCheek', 'rightCheek']
@@ -69,6 +113,7 @@ export function analyzeImageData(
   sensitivity = 50,
   overrides?: Int8Array,
   masks?: AnalysisMasks,
+  selection: CoverageSelection = { mode: 'automatic' },
 ): AnalysisResult {
   const { width, height, data } = imageData
   const length = width * height
@@ -81,7 +126,6 @@ export function analyzeImageData(
   let usefulPixels = 0
 
   for (let y = 0; y < height; y += 1) {
-    const ny = y / height
     for (let x = 0; x < width; x += 1) {
       const index = y * width + x
       const offset = index * 4
@@ -100,6 +144,7 @@ export function analyzeImageData(
   const autoThreshold = otsuThreshold(histogram, usefulPixels)
   const threshold = Math.max(28, Math.min(224, Math.round(autoThreshold + (sensitivity - 50) * 1.18)))
   const automaticClasses = new Uint8Array(length)
+  const sample = coverageSample(gray, masks, selection, overrides)
 
   for (let i = 0; i < length; i += 1) {
     if (structuralMask[i] === 0) continue
@@ -107,13 +152,15 @@ export function analyzeImageData(
       automaticClasses[i] = 3
       continue
     }
-    automaticClasses[i] = gray[i] <= threshold ? 1 : 2
+    automaticClasses[i] = selection.mode === 'manual' ? 2
+      : selection.mode === 'sample' ? (sample && gray[i] >= sample.min && gray[i] <= sample.max ? 1 : 2)
+        : gray[i] <= threshold ? 1 : 2
   }
 
   // Remove only truly isolated threshold noise. Broad or connected findings are
   // intentionally preserved for reviewer interpretation.
   const cleanedAutomatic = automaticClasses.slice()
-  for (let y = 1; y < height - 1; y += 1) {
+  for (let y = 1; selection.mode === 'automatic' && y < height - 1; y += 1) {
     for (let x = 1; x < width - 1; x += 1) {
       const index = y * width + x
       const current = automaticClasses[index]
@@ -141,27 +188,32 @@ export function analyzeImageData(
   }
 
   return {
+    sample,
     classes,
     automaticClasses: cleanedAutomatic,
     structuralMask,
     threshold,
-    metrics: computeMetrics(classes, width, height, masks.zoneMap),
+    metrics: computeMetrics(classes, width, height, masks.zoneMap, masks.exclusionMap),
   }
 }
 
-export function computeMetrics(classes: Uint8Array, width: number, height: number, zoneMap?: Uint8Array): CoverageMetrics {
+export function computeMetrics(classes: Uint8Array, width: number, height: number, zoneMap?: Uint8Array, exclusionMap?: Uint8Array): CoverageMetrics {
   const zones = Object.fromEntries(
     zoneKeys.map((key) => [key, { covered: 0, total: 0, percentage: 0 }]),
   ) as Record<ZoneKey, ZoneMetric>
   let covered = 0
   let gaps = 0
   let ignored = 0
+  let eyes = 0
+  let lips = 0
 
   for (let i = 0; i < classes.length; i += 1) {
     const kind = classes[i]
     if (kind === 0) continue
     if (kind === 3) {
       ignored += 1
+      if (exclusionMap?.[i] === 1) eyes += 1
+      if (exclusionMap?.[i] === 2) lips += 1
       continue
     }
     const x = i % width
@@ -185,11 +237,15 @@ export function computeMetrics(classes: Uint8Array, width: number, height: numbe
 
   const total = covered + gaps
   return {
+    faceTotal: total + ignored,
+    eyes,
+    lips,
+    otherExcluded: ignored - eyes - lips,
     covered,
     gaps,
     ignored,
     total,
-    percentage: total ? Math.round((covered / total) * 100) : 0,
+    percentage: total ? Math.round((covered / total) * 10000) / 100 : 0,
     zones,
   }
 }

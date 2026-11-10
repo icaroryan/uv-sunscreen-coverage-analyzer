@@ -1,0 +1,22 @@
+Lume UV — Relatório de cobertura
+Nome original da imagem: simulated-uv-sample.webp
+Imagem de análise: 960 × 1200 px
+ID do participante: —
+Registrado em: 2026-11-10T03:47:55.286Z
+Método de seleção: Usar amostra
+
+Área Total: 300909 px²
+Área dos Olhos: 6985 px²
+Área dos Lábios: 12536 px²
+Outras exclusões: 10515 px²
+Área Útil: 270873 px²
+Área Aplicada: 221939 px²
+Área sem aplicação: 48934 px²
+Percentual Aplicado: 81.93%
+
+Total = contorno revisado do rosto. Útil = total − olhos − lábios − outras exclusões. Percentual aplicado = aplicada ÷ útil × 100.
+Áreas em pixels² na imagem de análise (até 1400 px por lado), não em medidas físicas da pele.
+
+Seleção da cobertura: {"mode":"sample","threshold":null,"sensitivity":null,"sample":{"count":2471,"min":49,"max":113},"sampleTolerance":12}
+
+Estimativa educacional por segmentação de imagem; não é diagnóstico, teste de FPS ou medida de proteção UV.

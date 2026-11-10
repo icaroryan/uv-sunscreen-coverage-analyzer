@@ -124,3 +124,65 @@ describe('coverage analysis primitives', () => {
     expect([...uniformCandidates].reduce((sum, value) => sum + value, 0)).toBe(0)
   })
 })
+
+describe('reviewer coverage selection', () => {
+  const image = () => {
+    const data = makeImageData(8, 1)
+    ;[40, 45, 50, 80, 160, 200, 40, 40].forEach((value, i) => {
+      data.data.set([value, value, value, 255], i * 4)
+    })
+    return data
+  }
+  const masks = {
+    structuralMask: new Uint8Array([1, 1, 1, 1, 1, 3, 3, 0]),
+    zoneMap: new Uint8Array(8),
+    exclusionMap: new Uint8Array([0, 0, 0, 0, 0, 1, 2, 0]),
+  }
+
+  it('starts manual coverage empty and counts every other usable pixel as a gap', () => {
+    const overrides = new Int8Array(8).fill(-1)
+    const initial = analyzeImageData(image(), 75, overrides, masks, { mode: 'manual' })
+    expect(initial.metrics.covered).toBe(0)
+    expect(initial.metrics.gaps).toBe(5)
+    overrides[0] = 1
+    overrides[2] = 1
+    overrides[4] = 3
+    overrides[5] = 1 // excluded eye cannot be painted back into coverage
+    overrides[7] = 1 // outside the face cannot be selected
+    const result = analyzeImageData(image(), 25, overrides, masks, { mode: 'manual' })
+    expect([...result.classes]).toEqual([1, 2, 1, 2, 3, 3, 3, 0])
+    expect(result.metrics).toMatchObject({ faceTotal: 7, eyes: 1, lips: 1, otherExcluded: 1, total: 4, covered: 2, gaps: 2, percentage: 50 })
+    expect(result.metrics.faceTotal).toBe(result.metrics.total + result.metrics.eyes + result.metrics.lips + result.metrics.otherExcluded)
+  })
+
+  it('learns covered brightness from selected skin, respecting sample tolerance and exclusions', () => {
+    const sampleMask = new Int8Array([1, 1, -1, -1, -1, 1, 1, 1])
+    const selection = { mode: 'sample' as const, sampleMask, tolerance: 5 }
+    const result = analyzeImageData(image(), 50, undefined, masks, selection)
+    expect(result.sample).toEqual({ count: 2, min: 35, max: 50 })
+    expect([...result.classes]).toEqual([1, 1, 1, 2, 2, 3, 3, 0])
+    const wider = analyzeImageData(image(), 50, undefined, masks, { ...selection, tolerance: 40 })
+    expect(wider.classes[3]).toBe(1)
+    expect(wider.classes[4]).toBe(2)
+  })
+
+  it('uses no automatic coverage before a valid sample, and supports a brighter coverage sample', () => {
+    const empty = analyzeImageData(image(), 75, undefined, masks, { mode: 'sample', sampleMask: new Int8Array(8).fill(-1) })
+    expect(empty.sample).toBeNull()
+    expect(empty.metrics.covered).toBe(0)
+    const sampleMask = new Int8Array(8).fill(-1)
+    sampleMask[4] = 1
+    const result = analyzeImageData(image(), 50, undefined, masks, { mode: 'sample', sampleMask, tolerance: 0 })
+    expect(result.classes[0]).toBe(2)
+    expect(result.classes[4]).toBe(1)
+  })
+
+  it('does not learn from manually excluded artifacts, and handles an empty usable area', () => {
+    const overrides = new Int8Array(8).fill(3)
+    const result = analyzeImageData(image(), 50, overrides, masks, { mode: 'sample', sampleMask: new Int8Array(8).fill(1) })
+    expect(result.sample).toBeNull()
+    expect(result.metrics.total).toBe(0)
+    expect(result.metrics.percentage).toBe(0)
+    expect(result.metrics.faceTotal).toBe(7)
+  })
+})

@@ -1,4 +1,4 @@
-# Facial mapping method — Lume UV v5
+# Facial mapping method — Lume UV v10
 
 ## What changed
 
@@ -12,9 +12,21 @@ The browser now runs the self-hosted MediaPipe Face Landmarker float16 v1 model 
 
 If two or more faces are present, no face is selected automatically. The reviewer chooses a numbered outline. If no face is detected, quantitative output remains locked while an explicit manual contour is shown. In all cases a reviewer must confirm the overlay before metrics or export are enabled.
 
+## Coverage selection and area accounting (v10)
+
+Manual painting is the default. Only covered overrides count as applied; all other usable face pixels count as gaps. Anatomical and reviewer exclusions are removed from both covered and gap areas.
+
+Sample mode uses a separate reviewer-painted reference mask (yellow in the sample tool). It learns the 5th and 95th percentiles of rounded RGB luminance (`0.299R + 0.587G + 0.114B`) within eligible sample skin. The coverage interval extends this band by the selected tolerance (default 12, range 0–80 intensity levels), clipped to 0–255. Pixels in this interval count as covered; remaining usable skin counts as gaps. No threshold cleanup runs in manual or sample mode. No sample means no inferred coverage and export stays disabled. Brush corrections override the learned result; excluded artifacts never train the reference. Sample strokes and corrections share undo/redo, and changing the face geometry clears both.
+
+Optional automatic mode retains Otsu thresholding and isolated-noise cleanup.
+
+Area Total is the pixel count inside the reviewed face before exclusions, not the whole photograph. Eye and lip areas are clipped to that face and counted once (eyes take priority over lips in an overlap). Other exclusions contain brows, nostrils, custom exclusions, and brushed artifacts, without double counting. Area Útil = Total − Eyes − Lips − Other exclusions; Applied + Gaps = Usable. Applied percentage = 100 × Applied / Usable, rounded to two decimal places (zero when Usable is zero).
+
+All areas use the oriented analysis grid, capped at 1400 pixels on the longest side, and are reported in pixels². They are not calibrated physical skin areas. TXT, JSON, and CSV exports include the original image name, area accounting, grid dimensions, and active selection settings. JSON also retains the face-review metadata. No image pixels are exported.
+
 ## Anatomy policy
 
-The assessable mask includes visible cutaneous face skin. Only the ocular aperture/globe and vermilion-lip surface are automatically excluded. This preserves upper/lower eyelid skin, medial and lateral canthal skin, the cutaneous upper lip, and the philtrum. Reviewers can mark hair, facial hair, glasses, nostril lumen, glare, deep shadow, or other artifacts as excluded.
+The assessable mask includes visible cutaneous face skin. The ocular aperture/globe, vermilion-lip surface, brows, and nostril interiors are excluded through filled, editable contours. This preserves upper/lower eyelid skin, medial and lateral canthal skin, the cutaneous upper lip, and the philtrum. Reviewers can mark hair, facial hair, glasses, nostril lumen, glare, deep shadow, or other artifacts as excluded.
 
 This follows the anatomical emphasis in published UV-sunscreen photography studies, which reported disproportionately missed eyelid and medial-canthal skin:
 
@@ -38,7 +50,7 @@ This follows the anatomical emphasis in published UV-sunscreen photography studi
 
 - The complete dark work area is the image viewport. The source image is aspect-fitted at 1× and can expand across the full viewport at 1×–8× focal zoom; pan bounds use the fitted image dimensions so blank space cannot be dragged over the image. Ctrl/Cmd + wheel or trackpad pinch is intercepted only while the pointer is inside that viewport, with visible zoom buttons and hand/Space panning as alternatives. Zoom changes only presentation; the analysis grid and exported dimensions remain unchanged.
 - Brush diameter is specified in intrinsic analysis-image pixels from 1–96 px. A 1 px click changes exactly one eligible skin pixel. Continuous strokes use a line-segment capsule rasterizer, so fast diagonal movement cannot leave event-rate gaps.
-- Covered, gap, and excluded overrides are reversible. Restore automatic writes the local override back to `-1`, revealing the current automatic class instead of forcing a global reset.
+- Covered, gap, and excluded overrides are reversible. Erase correction (Restore automatic in automatic mode) writes the local override back to `-1`, revealing the current mode’s base class instead of forcing a global reset.
 - A conservative 3×3 cleanup changes only an isolated threshold pixel surrounded by at least seven opposite-class skin pixels. Connected findings are preserved.
 - Exclude likely glare is an explicit reviewer action. It seeds only very bright automatic-gap pixels with a strong positive residual above a face-local mean, grows conservatively into adjacent bright elevated pixels, and writes `excluded`, never `covered`. The action is undoable and the reviewer can restore individual pixels.
 
