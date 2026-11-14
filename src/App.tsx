@@ -29,6 +29,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Sun,
   Undo2,
   Upload,
   X,
@@ -134,6 +135,28 @@ interface AppFailure {
 }
 
 export const LANGUAGE_STORAGE_KEY = 'lume-uv-language'
+const DISPLAY_STORAGE_KEY = 'lume-uv-editor-display'
+const LIGHTING_LIMITS = { brightness: { min: 50, max: 160 }, contrast: { min: 60, max: 200 } }
+const DEFAULT_LIGHTING = { brightness: 100, contrast: 100 }
+const DEFAULT_DISPLAY = { ...DEFAULT_LIGHTING, showContours: true }
+
+function readDisplaySettings(): typeof DEFAULT_DISPLAY {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(DISPLAY_STORAGE_KEY) ?? 'null')
+    if (saved) {
+      const brightness = Number.isFinite(saved.brightness)
+        ? Math.max(LIGHTING_LIMITS.brightness.min, Math.min(LIGHTING_LIMITS.brightness.max, Math.round(saved.brightness)))
+        : DEFAULT_LIGHTING.brightness
+      const contrast = Number.isFinite(saved.contrast)
+        ? Math.max(LIGHTING_LIMITS.contrast.min, Math.min(LIGHTING_LIMITS.contrast.max, Math.round(saved.contrast)))
+        : DEFAULT_LIGHTING.contrast
+      return { brightness, contrast, showContours: saved.showContours !== false }
+    }
+  } catch {
+    // The editor still works if browser preferences are unavailable.
+  }
+  return DEFAULT_DISPLAY
+}
 
 function preferredLanguage(): Language {
   try {
@@ -929,12 +952,23 @@ function AnalysisStage({
   const [imageDimensions, setImageDimensions] = useState({ width: 1, height: 1 })
   const [fittedImageSize, setFittedImageSize] = useState({ width: 0, height: 0 })
   const [detectionStatus, setDetectionStatus] = useState<'loading' | 'ready' | 'manual' | 'error'>('loading')
+  const [display, setDisplay] = useState(readDisplaySettings)
   const [candidates, setCandidates] = useState<FaceGeometry[]>([])
   const [selectedFaceIndex, setSelectedFaceIndex] = useState<number | null>(null)
   const [geometry, setGeometry] = useState<FaceGeometry | null>(null)
   const [boundaryAccepted, setBoundaryAccepted] = useState(false)
   const [editingBoundary, setEditingBoundary] = useState(false)
   const [manuallyEdited, setManuallyEdited] = useState(false)
+  const lightingAdjusted = display.brightness !== DEFAULT_LIGHTING.brightness || display.contrast !== DEFAULT_LIGHTING.contrast
+  const contoursVisible = !boundaryAccepted || display.showContours
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(DISPLAY_STORAGE_KEY, JSON.stringify(display))
+    } catch {
+      // Display controls still work while this photo is open.
+    }
+  }, [display])
 
   const renderOverlay = useCallback((result: AnalysisResult) => {
     const canvas = overlayCanvasRef.current
@@ -1186,20 +1220,17 @@ function AnalysisStage({
     geometryEditActiveRef.current = false
     setGeometryHistoryVersion((value) => value + 1)
     masksRef.current = createFaceMasks(next, imageDimensions.width, imageDimensions.height)
+    // A different face starts a new review. Editing the same face keeps its image-space annotations.
     overridesRef.current?.fill(-1)
+    historyRef.current = []
+    futureRef.current = []
+    setHistoryVersion((value) => value + 1)
     acceptedRef.current = false
     setBoundaryAccepted(false)
     setEditingBoundary(true)
     setManuallyEdited(false)
     onReviewState(false, null)
     recalculate(true)
-  }
-
-  const clearPixelEditsForGeometry = () => {
-    overridesRef.current?.fill(-1)
-    historyRef.current = []
-    futureRef.current = []
-    setHistoryVersion((value) => value + 1)
   }
 
   const beginGeometryEdit = () => {
@@ -1213,10 +1244,6 @@ function AnalysisStage({
   }
 
   const updateGeometry = (next: FaceGeometry) => {
-    if (geometryEditActiveRef.current) {
-      clearPixelEditsForGeometry()
-      geometryEditActiveRef.current = false
-    }
     setGeometry(next)
     geometryRef.current = next
     setManuallyEdited(true)
@@ -1246,7 +1273,6 @@ function AnalysisStage({
   const restoreGeometrySnapshot = (next: FaceGeometry) => {
     const restored = cloneGeometry(next)
     geometryEditActiveRef.current = false
-    clearPixelEditsForGeometry()
     setGeometry(restored)
     geometryRef.current = restored
     masksRef.current = createFaceMasks(restored, imageDimensions.width, imageDimensions.height)
@@ -1330,11 +1356,7 @@ function AnalysisStage({
     setGeometry(next)
     geometryRef.current = next
     masksRef.current = createFaceMasks(next, imageDimensions.width, imageDimensions.height)
-    overridesRef.current?.fill(-1)
-    historyRef.current = []
-    futureRef.current = []
     geometryEditActiveRef.current = false
-    setHistoryVersion((value) => value + 1)
     acceptedRef.current = false
     setBoundaryAccepted(false)
     setEditingBoundary(true)
@@ -1635,6 +1657,7 @@ function AnalysisStage({
       }
       if (isTypingTarget(event.target)) return
       if (event.code === 'Space') {
+        if (event.target instanceof Element && event.target.closest('button, summary')) return
         spacePressedRef.current = true
         if (viewTransform.zoom > 1) event.preventDefault()
         return
@@ -1719,13 +1742,60 @@ function AnalysisStage({
             </button>
           ))}
         </div>
-        <div className={`image-status detection-${detectionStatus}`}>
-          {detectionStatus === 'loading' ? <LoaderCircle className="spin" size={14} /> : <span className="status-dot" />}
-          {detectionStatus === 'loading' ? t.detectingFace : boundaryAccepted ? t.boundaryConfirmed : t.boundaryReview}
+        <div className="stage-display-tools">
+          <div className={`image-status detection-${detectionStatus}`}>
+            {detectionStatus === 'loading' ? <LoaderCircle className="spin" size={14} /> : <span className="status-dot" />}
+            {detectionStatus === 'loading' ? t.detectingFace : boundaryAccepted ? t.boundaryConfirmed : t.boundaryReview}
+          </div>
+          <details className="lighting-controls">
+            <summary className={`stage-display-button${lightingAdjusted ? ' is-adjusted' : ''}`} aria-label={t.photoLighting} title={t.photoLighting}>
+              <Sun size={16} aria-hidden="true" /><span>{t.photoLighting}</span>
+            </summary>
+            <div className="lighting-panel">
+              {view === 'original' && <p>{t.lightingOriginalHint}</p>}
+              {(['brightness', 'contrast'] as const).map((setting) => (
+                <div className="lighting-slider" key={setting}>
+                  <label htmlFor={`photo-${setting}`}>{t[setting]}</label>
+                  <span aria-hidden="true">{display[setting]}%</span>
+                  <input
+                    id={`photo-${setting}`}
+                    type="range"
+                    {...LIGHTING_LIMITS[setting]}
+                    value={display[setting]}
+                    aria-valuetext={`${display[setting]}%`}
+                    onChange={(event) => {
+                      const value = event.target.valueAsNumber
+                      setDisplay((current) => ({ ...current, [setting]: value }))
+                    }}
+                  />
+                </div>
+              ))}
+              <div className="lighting-actions">
+                <button type="button" className="stage-display-button" onClick={() => setDisplay((current) => ({ ...current, brightness: 110, contrast: 145 }))}>
+                  {t.boostContrast}
+                </button>
+                <button type="button" className="stage-display-button" disabled={!lightingAdjusted} onClick={() => setDisplay((current) => ({ ...current, ...DEFAULT_LIGHTING }))}>
+                  {t.resetLighting}
+                </button>
+              </div>
+            </div>
+          </details>
+          <button
+            type="button"
+            className="stage-display-button contour-visibility"
+            onClick={() => setDisplay((current) => ({ ...current, showContours: !current.showContours }))}
+            disabled={!boundaryAccepted}
+            aria-label={t.showContours}
+            aria-pressed={contoursVisible}
+            title={contoursVisible ? t.hideContours : t.showContours}
+          >
+            {contoursVisible ? <Eye size={16} /> : <EyeOff size={16} />}
+            <span>{t.contours}</span>
+          </button>
         </div>
       </div>
 
-      <div className={`canvas-well view-${view} tool-${tool} ${boundaryAccepted ? 'boundary-accepted' : 'boundary-pending'} ${editingBoundary ? 'boundary-editing' : ''}`}>
+      <div className={`canvas-well view-${view} tool-${tool} ${boundaryAccepted ? 'boundary-accepted' : 'boundary-pending'} ${editingBoundary ? 'boundary-editing' : ''} ${contoursVisible ? '' : 'contours-hidden'}`}>
         <div className={`boundary-review-card ${boundaryAccepted ? 'is-confirmed' : ''}`} role="status">
           <div className="boundary-review-icon">
             {detectionStatus === 'loading' ? <LoaderCircle className="spin" size={19} /> : boundaryAccepted ? <CircleCheck size={19} /> : <ScanFace size={19} />}
@@ -1786,7 +1856,11 @@ function AnalysisStage({
               transform: `translate3d(${viewTransform.panX}px, ${viewTransform.panY}px, 0) scale(${viewTransform.zoom})`,
             }}
           >
-            <canvas ref={baseCanvasRef} className="base-canvas" />
+            <canvas
+              ref={baseCanvasRef}
+              className="base-canvas"
+              style={{ filter: lightingAdjusted && view !== 'original' ? `brightness(${display.brightness}%) contrast(${display.contrast}%)` : undefined }}
+            />
             <canvas
               ref={overlayCanvasRef}
               className="overlay-canvas"
@@ -1916,7 +1990,7 @@ function AnalysisStage({
         <div className="canvas-legend">
           <span><i className="swatch covered" />{t.appearsCovered}</span>
           {showGaps && <span><i className="swatch gap" />{t.noVisibleCoverage}</span>}
-          <span>{showGaps ? t.excluded : t.originalSkin}</span>
+          {showGaps ? <span>{t.excluded}</span> : (!lightingAdjusted || view === 'original') && <span>{t.originalSkin}</span>}
         </div>
       </div>
 
@@ -1962,9 +2036,9 @@ function AnalysisStage({
           </label>
         </div>
         <div className="history-controls" data-version={historyVersion}>
-          <button onClick={undo} disabled={!historyRef.current.length} title={t.undo}><Undo2 size={18} /></button>
-          <button onClick={redo} disabled={!futureRef.current.length} title={t.redo}><Redo2 size={18} /></button>
-          <button onClick={reset} className="reset-tool" title={t.resetEdits}><RotateCcw size={17} /><span>{t.resetEdits}</span></button>
+          <button onClick={undo} disabled={!boundaryAccepted || !historyRef.current.length} title={t.undo}><Undo2 size={18} /></button>
+          <button onClick={redo} disabled={!boundaryAccepted || !futureRef.current.length} title={t.redo}><Redo2 size={18} /></button>
+          <button onClick={reset} className="reset-tool" disabled={!boundaryAccepted} title={t.resetEdits}><RotateCcw size={17} /><span>{t.resetEdits}</span></button>
         </div>
       </div>
     </section>
