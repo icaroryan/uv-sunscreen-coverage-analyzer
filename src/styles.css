@@ -1608,9 +1608,12 @@ a {
 }
 
 .contour-layer.is-editing,
-.contour-layer.is-selecting {
+.contour-layer.is-selecting,
+.contour-trace {
   pointer-events: auto;
 }
+
+.contour-trace { cursor: crosshair; outline: none; }
 
 .contour-add-hit {
   vector-effect: non-scaling-stroke;
@@ -1993,7 +1996,8 @@ a {
   background: rgba(255, 255, 255, .2);
 }
 
-.smart-boundary-actions button {
+.smart-boundary-actions button,
+.trace-tools select {
   min-width: 38px;
   min-height: 38px;
   flex: 0 0 auto;
@@ -2014,6 +2018,14 @@ a {
   cursor: pointer;
   touch-action: manipulation;
   transition: border-color 140ms ease, background 140ms ease, color 140ms ease, transform 140ms ease;
+}
+
+.trace-tools .smart-boundary-actions { flex-wrap: wrap; }
+.trace-tools select { color-scheme: dark; }
+.trace-tools option { background: #242531; }
+.smart-boundary-actions .draw-boundary-tool {
+  border-color: rgba(125, 235, 214, .42);
+  color: #baf8ea;
 }
 
 .smart-boundary-actions button:hover:not(:disabled) {

@@ -372,6 +372,78 @@ export function addCustomExclusion(
     : cloneFaceGeometry(geometry)
 }
 
+export function replaceTracedContour(
+  geometry: FaceGeometry,
+  contour: ContourKey,
+  trace: NormalizedPoint[],
+  width: number,
+  height: number,
+): FaceGeometry | null {
+  if (trace.length < 3) return null
+  const pixels = trace.map(({ x, y }) => ({ x: x * width, y: y * height }))
+  const first = pixels[0]
+  const tolerance = contour === 'faceOval' ? 2 : 0.75
+  while (pixels.length > 3) {
+    const last = pixels[pixels.length - 1]
+    if (Math.hypot(last.x - first.x, last.y - first.y) > tolerance * 2) break
+    pixels.pop()
+  }
+  const points = simplifyTrace(pixels, tolerance).map(({ x, y }, index, knots) => ({
+    x: x / width,
+    y: y / height,
+    // Leave enough handles for local adjustment without covering the whole photo with them.
+    ...(knots.length < 12 || index % 2 === 0 ? { reviewControl: true as const } : {}),
+  }))
+  if (points.length < 3 || hasSelfIntersection(points)) return null
+  const curve = sampleSmoothContour(points)
+  const minArea = contour === 'faceOval' ? 36 : 4
+  if (polygonArea(curve) * width * height < minArea || hasSelfIntersection(curve)) return null
+
+  // The old detection may be far from the image features. A redraw can be made in any order.
+  const next = geometryWithContour(geometry, contour, points)
+  if (contour === 'leftEyebrow' || contour === 'rightEyebrow') {
+    next.anchors.browY = (averagePoint(next.leftEyebrow).y + averagePoint(next.rightEyebrow).y) / 2 + 0.01
+  } else if (contour === 'leftNostril' || contour === 'rightNostril') {
+    const left = averagePoint(next.leftNostril)
+    const right = averagePoint(next.rightNostril)
+    next.anchors.centerX = (left.x + right.x) / 2
+    next.anchors.noseHalfWidth = Math.max(0.035, Math.abs(left.x - right.x) * 0.58)
+  } else if (contour === 'lips') {
+    const eyeSpan = Math.abs(averagePoint(next.leftEye).x - averagePoint(next.rightEye).x)
+    next.anchors.mouthY = polygonBounds(points).maxY + eyeSpan * 0.09
+  }
+  return next
+}
+
+function simplifyTrace(points: NormalizedPoint[], tolerance: number) {
+  const retained = new Set([0, points.length - 1])
+  const segments = [[0, points.length - 1]]
+  while (segments.length) {
+    const [start, end] = segments.pop()!
+    const a = points[start]
+    const b = points[end]
+    const dx = b.x - a.x
+    const dy = b.y - a.y
+    const lengthSquared = dx * dx + dy * dy
+    let furthest = start
+    let maxDistance = tolerance * tolerance
+    for (let index = start + 1; index < end; index += 1) {
+      const { x, y } = points[index]
+      const projection = lengthSquared ? Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / lengthSquared)) : 0
+      const distance = (x - a.x - projection * dx) ** 2 + (y - a.y - projection * dy) ** 2
+      if (distance > maxDistance) {
+        maxDistance = distance
+        furthest = index
+      }
+    }
+    if (furthest !== start) {
+      retained.add(furthest)
+      segments.push([start, furthest], [furthest, end])
+    }
+  }
+  return points.filter((_, index) => retained.has(index))
+}
+
 export function insertContourPoint(
   geometry: FaceGeometry,
   contour: EditableContourKey,

@@ -15,6 +15,7 @@ import {
   polygonArea,
   promoteContourHandle,
   removeContourPoint,
+  replaceTracedContour,
   sampleSmoothContour,
   scaleFaceBoundary,
   smoothFaceBoundary,
@@ -26,6 +27,38 @@ import {
 const displacement = (before: NormalizedPoint[], after: NormalizedPoint[], index: number) => ({
   x: after[index].x - before[index].x,
   y: after[index].y - before[index].y,
+})
+
+describe('traced face contours', () => {
+  it('moves the eye exclusion to the traced coordinates without changing its area category', () => {
+    const geometry = createManualGeometry()
+    const trace = [{ x: .36, y: .49 }, { x: .4, y: .48 }, { x: .44, y: .49 }, { x: .4, y: .51 }]
+    const next = replaceTracedContour(geometry, 'leftEye', [...trace].reverse(), 400, 400)!
+    const { structuralMask, exclusionMap } = createFaceMasks(next, 400, 400)
+    const pixel = (x: number, y: number) => Math.floor(y * 400) * 400 + Math.floor(x * 400)
+    expect(structuralMask[pixel(.4, .45)]).toBe(1)
+    expect(structuralMask[pixel(.4, .495)]).toBe(3)
+    expect(exclusionMap[pixel(.4, .495)]).toBe(1)
+    expect(next.rightEye).toEqual(geometry.rightEye)
+    expect(next.faceOval).toEqual(geometry.faceOval)
+  })
+
+  it('redraws the face even when the misplaced features fall outside the new outline', () => {
+    const geometry = createManualGeometry()
+    const trace = [{ x: .06, y: .43 }, { x: .28, y: .43 }, { x: .28, y: .9 }, { x: .06, y: .9 }]
+    const next = replaceTracedContour(geometry, 'faceOval', [...trace, trace[0]], 400, 400)!
+    const { structuralMask } = createFaceMasks(next, 400, 400)
+    expect(structuralMask[260 * 400 + 68]).toBe(1)
+    expect(structuralMask[260 * 400 + 200]).toBe(0)
+    expect(next.leftEye).toEqual(geometry.leftEye)
+  })
+
+  it('rejects crossing loops and line strokes', () => {
+    const geometry = createManualGeometry()
+    const a = { x: .35, y: .44 }, b = { x: .45, y: .47 }, c = { x: .35, y: .47 }, d = { x: .45, y: .44 }
+    expect(replaceTracedContour(geometry, 'leftEye', [a, b, c, d], 400, 400)).toBeNull()
+    expect(replaceTracedContour(geometry, 'leftEye', [a, d, { x: .48, y: .44 }], 400, 400)).toBeNull()
+  })
 })
 
 const distance = (a: NormalizedPoint, b: NormalizedPoint) => Math.hypot(a.x - b.x, a.y - b.y)
