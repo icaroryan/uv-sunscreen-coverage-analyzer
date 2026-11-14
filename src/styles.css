@@ -2823,3 +2823,62 @@ a {
 .boundary-review-card.is-confirmed { top: auto; bottom: 42px; left: auto; right: 12px; transform: none; min-width: 0; max-width: calc(100% - 24px); padding: 5px; width: auto; }
 .boundary-review-card.is-confirmed .boundary-review-icon,
 .boundary-review-card.is-confirmed .boundary-review-copy { display: none; }
+
+/* The queue stays above the editor on both desktop and mobile. */
+.photo-queue {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 8px 16px;
+  background: #fbfaf6;
+  border-bottom: 1px solid #d8d4cb;
+  font-size: 12px;
+}
+
+.hero-copy > .photo-queue {
+  width: min(100%, 575px);
+  margin-bottom: 12px;
+  border: 1px solid #dad5ca;
+  border-radius: 14px;
+}
+
+.workspace-page > .photo-queue { position: sticky; top: 0; z-index: 15; flex-shrink: 0; }
+
+.photo-queue-picker,
+.photo-queue-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.photo-queue-picker { flex: 1 1 18rem; flex-wrap: nowrap; }
+.photo-queue-picker select { flex: 1; min-width: 0; text-overflow: ellipsis; }
+.photo-queue button,
+.photo-queue select {
+  min-height: 34px;
+  padding: 5px 9px;
+  border: 1px solid #d9d5cc;
+  border-radius: 8px;
+  background: white;
+  color: var(--ink);
+  font: inherit;
+}
+
+.photo-queue button { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.photo-queue button:disabled { opacity: .45; cursor: default; }
+.photo-queue-summary [role="status"] { color: #277169; }
+.photo-queue-summary .batch-storage-error, .photo-queue-notice { color: #92500c; }
+.photo-queue-notice { flex-basis: 100%; }
+
+@media (min-width: 1001px) {
+  .has-photo-queue { display: flex; flex-direction: column; height: 100vh; }
+  .has-photo-queue > .workspace-header { flex-shrink: 0; }
+  .has-photo-queue > .workspace-grid { flex: 1; height: auto; min-height: 540px; }
+}
+
+@media (max-width: 680px) {
+  .photo-queue { padding-inline: 8px; }
+}

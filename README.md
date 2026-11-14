@@ -6,6 +6,7 @@ A bilingual, privacy-first UV sunscreen coverage visualizer. Lume UV turns a fac
 
 - English and Brazilian Portuguese UI; language changes preserve the active review.
 - Local JPG, PNG, and WebP input with preflight validation and no upload service.
+- Open several photos or a whole folder and review one photo at a time. The queue, committed edits, and active photo are saved locally in IndexedDB. Download the reviewed TXT reports together in a ZIP.
 - Locally hosted MediaPipe Face Landmarker with 478-point facial geometry.
 - Multi-face selection instead of guessing on comparison images.
 - Reviewer-confirmed skin, eye-opening, and lip contours; dragging one control leaves every other visible control exact, and metrics stay locked until confirmation.

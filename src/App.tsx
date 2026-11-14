@@ -12,6 +12,7 @@ import {
   EyeOff,
   FileDown,
   FlaskConical,
+  FolderOpen,
   ImagePlus,
   Info,
   LockKeyhole,
@@ -43,6 +44,11 @@ import {
   useState,
 } from 'react'
 import { dictionaries, Dictionary, Language } from './i18n'
+import { PhotoQueue, type PhotoQueueProps } from './PhotoQueue'
+import {
+  clearPhotoBatch, createBatchZip, isBatchImage, loadPhotoBatch, loadPhotoReview, saveActivePhoto, savePhotoBatch,
+  savePhotoReview, type BatchPhoto, type SavedReview,
+} from './lib/photoBatch'
 import { createCoverageReport, formatCoverageReport, reportFilename } from './lib/report'
 import { assistPaintRegion, createAssistGuide, fillPaintOutline } from './lib/assistedPaint'
 import {
@@ -127,8 +133,6 @@ interface AppFailure {
   details: Record<string, string | number | boolean | null>
 }
 
-const MAX_FILE_SIZE = 15 * 1024 * 1024
-const VALID_TYPES = ['image/jpeg', 'image/png', 'image/webp']
 export const LANGUAGE_STORAGE_KEY = 'lume-uv-language'
 
 function preferredLanguage(): Language {
@@ -225,19 +229,26 @@ interface HomeProps {
   onLanguage: (value: Language) => void
   t: Dictionary
   onDemo: () => void
-  onFile: (file: File) => void
+  onFiles: (files: File[]) => void
+  queue: PhotoQueueProps
   error: string
 }
 
-function Home({ language, onLanguage, t, onDemo, onFile, error }: HomeProps) {
+function Home({ language, onLanguage, t, onDemo, onFiles, queue, error }: HomeProps) {
   const [isDragging, setIsDragging] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const folderInputRef = useRef<HTMLInputElement>(null)
+
+  const pick = (event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.currentTarget.files ?? [])
+    if (files.length) onFiles(files)
+    event.currentTarget.value = ''
+  }
 
   const drop = (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault()
     setIsDragging(false)
-    const file = event.dataTransfer.files[0]
-    if (file) onFile(file)
+    if (!queue.busy && event.dataTransfer.files.length) onFiles(Array.from(event.dataTransfer.files))
   }
 
   return (
@@ -251,6 +262,7 @@ function Home({ language, onLanguage, t, onDemo, onFile, error }: HomeProps) {
             <p className="hero-overline">{t.heroEyebrow}</p>
             <h1>{t.heroTitle1}<br /><span>{t.heroTitle2}</span></h1>
             <p className="hero-body">{t.heroBody}</p>
+            <PhotoQueue {...queue} />
             <div
               className={`upload-card ${isDragging ? 'dragging' : ''}`}
               onDragEnter={(event) => { event.preventDefault(); setIsDragging(true) }}
@@ -261,22 +273,34 @@ function Home({ language, onLanguage, t, onDemo, onFile, error }: HomeProps) {
               <input
                 ref={fileInputRef}
                 type="file"
+                multiple
                 accept="image/jpeg,image/png,image/webp"
-                onChange={(event: ChangeEvent<HTMLInputElement>) => {
-                  const file = event.target.files?.[0]
-                  if (file) onFile(file)
-                  event.target.value = ''
-                }}
-                className="sr-only"
+                disabled={queue.busy}
+                onChange={pick}
+                hidden
               />
-              <button type="button" className="primary-cta" onClick={() => fileInputRef.current?.click()}>
+              <input
+                ref={(input) => {
+                  folderInputRef.current = input
+                  input?.setAttribute('webkitdirectory', '')
+                }}
+                type="file"
+                multiple
+                disabled={queue.busy}
+                onChange={pick}
+                hidden
+              />
+              <button type="button" className="primary-cta" disabled={queue.busy} onClick={() => fileInputRef.current?.click()}>
                 <span className="cta-icon"><Upload size={19} /></span>
                 <span><strong>{t.choosePhoto}</strong><small>{t.dropPhoto}</small></span>
                 <ArrowRight size={18} />
               </button>
+              <button type="button" className="demo-button" disabled={queue.busy} onClick={() => folderInputRef.current?.click()}>
+                <FolderOpen size={18} />{t.chooseFolder}
+              </button>
               <span className="file-types">{t.imageTypes}</span>
               <span className="upload-divider">{t.or}</span>
-              <button type="button" className="demo-button" onClick={onDemo}>
+              <button type="button" className="demo-button" disabled={queue.busy} onClick={onDemo}>
                 <ScanFace size={18} />{t.tryDemo}<ChevronRight size={16} />
               </button>
             </div>
@@ -838,6 +862,8 @@ interface AnalysisStageProps {
   onBrushSize: (value: number) => void
   onReviewState: (ready: boolean, meta: GeometryReviewMeta | null) => void
   onFailure: (failure: AppFailure) => void
+  savedReview?: SavedReview
+  onSaveReview?: (review: SavedReview) => void
 }
 
 function AnalysisStage({
@@ -858,6 +884,8 @@ function AnalysisStage({
   onBrushSize,
   onReviewState,
   onFailure,
+  savedReview,
+  onSaveReview,
 }: AnalysisStageProps) {
   const canvasStackRef = useRef<HTMLDivElement>(null)
   const canvasContentRef = useRef<HTMLDivElement>(null)
@@ -918,7 +946,7 @@ function AnalysisStage({
     context.putImageData(overlay, 0, 0)
   }, [overlayStrength, showGaps, outlineOnly])
 
-  const recalculate = useCallback(() => {
+  const recalculate = useCallback((save = false) => {
     const imageData = imageDataRef.current
     const masks = masksRef.current
     if (!imageData || !masks) return
@@ -928,6 +956,19 @@ function AnalysisStage({
       renderOverlay(result)
       if (acceptedRef.current) onMetrics(result.metrics, result.threshold)
       else onMetrics(emptyMetrics, 0)
+      if (save && onSaveReview && geometryRef.current && overridesRef.current) {
+        onSaveReview({
+          width: imageData.width,
+          height: imageData.height,
+          geometry: cloneGeometry(geometryRef.current),
+          detectedGeometry: cloneGeometry(initialGeometryRef.current ?? geometryRef.current),
+          confirmed: acceptedRef.current,
+          overrides: overridesRef.current.slice(),
+          mode,
+          sensitivity,
+          metrics: acceptedRef.current ? result.metrics : null,
+        })
+      }
     } catch (cause) {
       onFailure({
         stage: 'analysis-recalculation',
@@ -941,7 +982,7 @@ function AnalysisStage({
         },
       })
     }
-  }, [onFailure, onMetrics, photo.name, renderOverlay, sensitivity, mode, assistReach])
+  }, [onFailure, onMetrics, photo.name, renderOverlay, sensitivity, mode, onSaveReview])
 
   useEffect(() => {
     let cancelled = false
@@ -1026,6 +1067,23 @@ function AnalysisStage({
       historyRef.current = []
       futureRef.current = []
       setHistoryVersion((value) => value + 1)
+      if (savedReview && savedReview.width === width && savedReview.height === height && savedReview.overrides.length === width * height) {
+        const restored = cloneGeometry(savedReview.geometry)
+        setSelectedFaceIndex(0)
+        setGeometry(restored)
+        geometryRef.current = restored
+        initialGeometryRef.current = cloneGeometry(savedReview.detectedGeometry)
+        masksRef.current = createFaceMasks(restored, width, height)
+        overridesRef.current = savedReview.overrides.slice()
+        acceptedRef.current = savedReview.confirmed
+        setBoundaryAccepted(savedReview.confirmed)
+        setEditingBoundary(!savedReview.confirmed)
+        setManuallyEdited(true)
+        setDetectionStatus('ready')
+        onReviewState(savedReview.confirmed, null)
+        setImageReady(true)
+        return
+      }
       try {
         const detected = await detectFaceGeometries(baseCanvas)
         if (cancelled) return
@@ -1080,7 +1138,7 @@ function AnalysisStage({
       image.onload = null
       image.onerror = null
     }
-  }, [onFailure, photo.isDemo, photo.mimeType, photo.name, photo.objectUrl, photo.size, photo.url, onReviewState])
+  }, [onFailure, photo.isDemo, photo.mimeType, photo.name, photo.objectUrl, photo.size, photo.url, onReviewState, savedReview])
 
   useEffect(() => {
     const stack = canvasStackRef.current
@@ -1107,9 +1165,13 @@ function AnalysisStage({
     return () => observer.disconnect()
   }, [imageDimensions.height, imageDimensions.width])
 
+  const previousSettings = useRef({ mode, sensitivity })
   useEffect(() => {
-    if (imageReady) recalculate()
-  }, [imageReady, recalculate, sensitivity, overlayStrength])
+    if (!imageReady) return
+    const changed = previousSettings.current.mode !== mode || previousSettings.current.sensitivity !== sensitivity
+    previousSettings.current = { mode, sensitivity }
+    recalculate(changed)
+  }, [imageReady, recalculate, sensitivity, mode])
 
   const selectFace = (index: number) => {
     const selected = candidates[index]
@@ -1130,7 +1192,7 @@ function AnalysisStage({
     setEditingBoundary(true)
     setManuallyEdited(false)
     onReviewState(false, null)
-    window.requestAnimationFrame(recalculate)
+    recalculate(true)
   }
 
   const clearPixelEditsForGeometry = () => {
@@ -1170,7 +1232,7 @@ function AnalysisStage({
     const current = geometryRef.current
     if (!current) return
     masksRef.current = createFaceMasks(current, imageDimensions.width, imageDimensions.height)
-    recalculate()
+    recalculate(true)
   }
 
   const applyGeometryAction = (transform: (current: FaceGeometry) => FaceGeometry) => {
@@ -1193,7 +1255,7 @@ function AnalysisStage({
     setEditingBoundary(true)
     setManuallyEdited(true)
     onReviewState(false, null)
-    window.requestAnimationFrame(recalculate)
+    recalculate(true)
   }
 
   const undoGeometry = () => {
@@ -1244,7 +1306,7 @@ function AnalysisStage({
       ) as Record<string, number>,
     }
     onReviewState(true, meta)
-    window.requestAnimationFrame(recalculate)
+    recalculate(true)
   }
 
   const adjustBoundary = () => {
@@ -1252,7 +1314,7 @@ function AnalysisStage({
     setBoundaryAccepted(false)
     setEditingBoundary(true)
     onReviewState(false, null)
-    onMetrics(emptyMetrics, 0)
+    recalculate(true)
   }
 
   const resetBoundary = () => {
@@ -1278,7 +1340,7 @@ function AnalysisStage({
     setEditingBoundary(true)
     setManuallyEdited(false)
     onReviewState(false, null)
-    window.requestAnimationFrame(recalculate)
+    recalculate(true)
   }
 
   const toCanvasPoint = (clientX: number, clientY: number) => {
@@ -1435,7 +1497,7 @@ function AnalysisStage({
       }
     }
     outlinePointsRef.current = []
-    recalculate()
+    recalculate(true)
   }
 
   const getViewportGeometry = () => {
@@ -1557,7 +1619,7 @@ function AnalysisStage({
     }
     setHistoryVersion((value) => value + 1)
     setEditorNotice(t.glareApplied.replace('{count}', count.toLocaleString()))
-    recalculate()
+    recalculate(true)
   }
 
   useEffect(() => {
@@ -1613,7 +1675,7 @@ function AnalysisStage({
     futureRef.current.push(snapshotPaint())
     overridesRef.current = previous
     setHistoryVersion((value) => value + 1)
-    recalculate()
+    recalculate(true)
   }
 
   const redo = () => {
@@ -1622,7 +1684,7 @@ function AnalysisStage({
     historyRef.current.push(snapshotPaint())
     overridesRef.current = next
     setHistoryVersion((value) => value + 1)
-    recalculate()
+    recalculate(true)
   }
 
   const reset = () => {
@@ -1631,7 +1693,7 @@ function AnalysisStage({
     overridesRef.current.fill(-1)
     futureRef.current = []
     setHistoryVersion((value) => value + 1)
-    recalculate()
+    recalculate(true)
   }
 
   const toolOptions: Array<[BrushTool, typeof Paintbrush, string]> = [
@@ -2101,7 +2163,9 @@ export function ReportDrawer({ open, onClose, metrics, photo, language, t }: {
     const header = document.querySelector('.workspace-header')
     const grid = document.querySelector('.workspace-grid')
     header?.setAttribute('inert', '')
+    const queue = document.querySelector('.workspace-page > .photo-queue')
     grid?.setAttribute('inert', '')
+    queue?.setAttribute('inert', '')
     closeButtonRef.current?.focus()
     const listener = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose()
@@ -2111,6 +2175,7 @@ export function ReportDrawer({ open, onClose, metrics, photo, language, t }: {
       window.removeEventListener('keydown', listener)
       header?.removeAttribute('inert')
       grid?.removeAttribute('inert')
+      queue?.removeAttribute('inert')
       previouslyFocused?.focus()
     }
   }, [open, onClose])
@@ -2171,6 +2236,9 @@ export function ReportDrawer({ open, onClose, metrics, photo, language, t }: {
 }
 
 interface WorkspaceProps {
+  queue?: PhotoQueueProps
+  savedReview?: SavedReview
+  onSaveReview?: (review: SavedReview) => void
   language: Language
   onLanguage: (language: Language) => void
   t: Dictionary
@@ -2179,15 +2247,15 @@ interface WorkspaceProps {
   onFailure: (failure: AppFailure) => void
 }
 
-function Workspace({ language, onLanguage, t, photo, onBack, onFailure }: WorkspaceProps) {
+function Workspace({ language, onLanguage, t, photo, onBack, onFailure, queue, savedReview, onSaveReview }: WorkspaceProps) {
   const [view, setView] = useState<ViewMode>('coverage')
   const [tool, setTool] = useState<BrushTool>('covered')
   const [brushSize, setBrushSize] = useState(12)
-  const [mode, setMode] = useState<CoverageMode>('assisted')
+  const [mode, setMode] = useState<CoverageMode>(savedReview?.mode ?? 'assisted')
   const [assistReach, setAssistReach] = useState(24)
   const [showGaps, setShowGaps] = useState(false)
   const [outlineOnly, setOutlineOnly] = useState(false)
-  const [sensitivity, setSensitivity] = useState(58)
+  const [sensitivity, setSensitivity] = useState(savedReview?.sensitivity ?? 58)
   const [overlayStrength, setOverlayStrength] = useState(40)
   const [metrics, setMetrics] = useState<CoverageMetrics>(emptyMetrics)
   const [threshold, setThreshold] = useState(0)
@@ -2209,7 +2277,7 @@ function Workspace({ language, onLanguage, t, photo, onBack, onFailure }: Worksp
   }, [])
 
   return (
-    <div className="workspace-page">
+    <div className={queue ? "workspace-page has-photo-queue" : "workspace-page"}>
       <header className="workspace-header">
         <div className="workspace-brand brand"><LogoMark compact /><span className="brand-name">Lume <strong>UV</strong></span></div>
         <div className="workspace-file">
@@ -2219,9 +2287,10 @@ function Workspace({ language, onLanguage, t, photo, onBack, onFailure }: Worksp
         <div className="workspace-actions">
           <span className="local-chip"><LockKeyhole size={14} />{t.localBadge}</span>
           <LanguageToggle language={language} onChange={onLanguage} />
-          <button className="outline-button" onClick={onBack}><ImagePlus size={16} />{t.replace}</button>
+          <button className="outline-button" onClick={onBack}><ImagePlus size={16} />{queue ? t.openMorePhotos : t.replace}</button>
         </div>
       </header>
+      {queue && <PhotoQueue {...queue} inWorkspace />}
       <main className="workspace-grid">
         <AnalysisStage
           photo={photo}
@@ -2240,6 +2309,8 @@ function Workspace({ language, onLanguage, t, photo, onBack, onFailure }: Worksp
           brushSize={brushSize}
           onBrushSize={setBrushSize}
           onReviewState={updateReviewState}
+          savedReview={savedReview}
+          onSaveReview={onSaveReview}
           onFailure={onFailure}
         />
         <MetricsPanel
@@ -2326,7 +2397,7 @@ function PersistentErrorModal({
         </details>
         <div className="error-modal-actions">
           <button type="button" onClick={copyDiagnostics}><Copy size={16} />{copied ? t.diagnosticsCopied : t.copyDiagnostics}</button>
-          <button ref={actionRef} type="button" className="primary" onClick={onChooseAnother}><ImagePlus size={16} />{t.chooseAnotherImage}</button>
+          <button ref={actionRef} type="button" className="primary" onClick={onChooseAnother}><ImagePlus size={16} />{t.close}</button>
         </div>
       </section>
     </div>
@@ -2340,8 +2411,108 @@ export default function App() {
   const [progressStep, setProgressStep] = useState(0)
   const [error, setError] = useState('')
   const [failure, setFailure] = useState<AppFailure | null>(null)
+  const [photos, setPhotos] = useState<BatchPhoto[]>([])
+  const [activeId, setActiveId] = useState<string>()
+  const [editorId, setEditorId] = useState<string>()
+  const [savedReview, setSavedReview] = useState<SavedReview>()
+  const [reports, setReports] = useState<Record<string, CoverageMetrics>>({})
+  const [starting, setStarting] = useState(true)
+  const [opening, setOpening] = useState(false)
+  const [pendingSaves, setPendingSaves] = useState(0)
+  const [storageErrors, setStorageErrors] = useState<string[]>([])
+  const [skippedFiles, setSkippedFiles] = useState(0)
+  const openingRef = useRef(false)
+  const unsavedReviews = useRef(new Map<string, SavedReview>())
   const t = dictionaries[language]
   const reportFailure = useCallback((next: AppFailure) => setFailure(next), [])
+
+  const persist = useCallback(async (key: string, save: () => Promise<void>) => {
+    setPendingSaves((count) => count + 1)
+    try {
+      await save()
+      setStorageErrors((errors) => errors.filter((item) => item !== key))
+      return true
+    } catch (error) {
+      console.error('Could not save the photo queue', error)
+      setStorageErrors((errors) => errors.includes(key) ? errors : [...errors, key])
+      return false
+    } finally {
+      setPendingSaves((count) => count - 1)
+    }
+  }, [])
+
+  const openPhoto = useCallback(async (entry: BatchPhoto) => {
+    if (openingRef.current) return
+    openingRef.current = true
+    setOpening(true)
+    setFailure(null)
+    setError('')
+    const file = entry.file
+    let objectUrl: string | undefined
+    try {
+      objectUrl = URL.createObjectURL(file)
+      await new Promise<void>((resolve, reject) => {
+        const probe = new Image()
+        const finish = (error?: Error) => {
+          window.clearTimeout(timeout)
+          probe.onload = null
+          probe.onerror = null
+          if (error) reject(error)
+          else resolve()
+        }
+        const timeout = window.setTimeout(() => {
+          finish(new Error('Image decode timed out after 12 seconds'))
+          probe.src = ''
+        }, 12_000)
+        probe.onload = () => finish(probe.naturalWidth && probe.naturalHeight ? undefined : new Error('Decoded image has zero width or height'))
+        probe.onerror = () => finish(new Error('Browser image decoder rejected the file'))
+        probe.src = objectUrl!
+      })
+      let review = unsavedReviews.current.get(entry.id)
+      if (!review) {
+        try {
+          review = await loadPhotoReview(entry.id)
+          review = unsavedReviews.current.get(entry.id) ?? review
+        } catch {
+          setStorageErrors((errors) => errors.includes(entry.id) ? errors : [...errors, entry.id])
+        }
+      }
+      setSavedReview(review)
+      setActiveId(entry.id)
+      setEditorId(entry.id)
+      setPhoto({ url: objectUrl, objectUrl, name: file.name, isDemo: false, mimeType: file.type, size: file.size })
+      setScreen('workspace')
+      objectUrl = undefined
+      void persist('active', () => saveActivePhoto(entry.id))
+    } catch (cause) {
+      reportFailure({
+        stage: 'upload-decode',
+        technicalMessage: cause instanceof Error ? cause.message : String(cause),
+        details: { fileName: file.name, mimeType: file.type || 'unknown', fileSize: file.size, userAgent: navigator.userAgent },
+      })
+    } finally {
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+      openingRef.current = false
+      setOpening(false)
+    }
+  }, [persist, reportFailure])
+
+  useEffect(() => {
+    let cancelled = false
+    void loadPhotoBatch().then((batch) => {
+      if (cancelled) return
+      setPhotos(batch.photos)
+      setActiveId(batch.activeId)
+      setReports(batch.reports)
+      const entry = batch.photos.find((photo) => photo.id === batch.activeId)
+      if (entry) void openPhoto(entry)
+    }).catch(() => {
+      if (!cancelled) setStorageErrors(['load'])
+    }).finally(() => {
+      if (!cancelled) setStarting(false)
+    })
+    return () => { cancelled = true }
+  }, [openPhoto])
 
   useEffect(() => {
     document.documentElement.lang = language === 'pt' ? 'pt-BR' : 'en'
@@ -2360,6 +2531,17 @@ export default function App() {
     }
   }, [photo?.objectUrl])
 
+  const shouldWarnBeforeLeaving = (screen === 'workspace' && Boolean(editorId)) || pendingSaves > 0 || storageErrors.length > 0 && photos.length > 0
+  useEffect(() => {
+    if (!shouldWarnBeforeLeaving) return
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = true
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [shouldWarnBeforeLeaving])
+
   useEffect(() => {
     if (screen !== 'processing') return
     setProgressStep(0)
@@ -2372,85 +2554,118 @@ export default function App() {
   const startDemo = () => {
     setError('')
     setFailure(null)
+    setEditorId(undefined)
+    setSavedReview(undefined)
     setPhoto({ url: '/demo-uv.webp', name: language === 'pt' ? 'amostra-uv-simulada.webp' : 'simulated-uv-sample.webp', isDemo: true })
     setScreen('processing')
   }
 
-  const selectFile = async (file: File) => {
-    setFailure(null)
-    if (!VALID_TYPES.includes(file.type) || file.size > MAX_FILE_SIZE) {
+  const selectFiles = (files: File[]) => {
+    if (starting || openingRef.current) return
+    const eligible = files.filter(isBatchImage)
+    setSkippedFiles(files.length - eligible.length)
+    if (!eligible.length) {
       setError(t.invalidFile)
       return
     }
-    const objectUrl = URL.createObjectURL(file)
-    try {
-      const dimensions = await new Promise<{ width: number; height: number }>((resolve, reject) => {
-        const probe = new Image()
-        const timeout = window.setTimeout(() => {
-          probe.src = ''
-          reject(new Error('Image decode timed out after 12 seconds'))
-        }, 12_000)
-        const finish = () => {
-          window.clearTimeout(timeout)
-          probe.onload = null
-          probe.onerror = null
-        }
-        probe.onload = () => {
-          const width = probe.naturalWidth
-          const height = probe.naturalHeight
-          finish()
-          if (!width || !height) reject(new Error('Decoded image has zero width or height'))
-          else resolve({ width, height })
-        }
-        probe.onerror = () => {
-          finish()
-          reject(new Error('Browser image decoder rejected the file'))
-        }
-        probe.src = objectUrl
+    const key = (path: string, file: File) => JSON.stringify([path, file.size, file.lastModified])
+    const existing = new Map(photos.map((entry) => [key(entry.path, entry.file), entry]))
+    const next = [...photos]
+    const selected = eligible
+      .sort((a, b) => (a.webkitRelativePath || a.name).localeCompare(b.webkitRelativePath || b.name, undefined, { numeric: true }))
+      .map((file) => {
+        const path = file.webkitRelativePath || file.name
+        const fileKey = key(path, file)
+        const previous = existing.get(fileKey)
+        if (previous) return previous
+        const entry = { id: crypto.randomUUID(), file, path }
+        existing.set(fileKey, entry)
+        next.push(entry)
+        return entry
       })
-      setError('')
-      setPhoto({ url: objectUrl, objectUrl, name: file.name, isDemo: false, mimeType: file.type, size: file.size })
-      setScreen('processing')
-      console.info('Image decoded for analysis', { fileName: file.name, ...dimensions })
+    setPhotos(next)
+    setActiveId(selected[0].id)
+    void persist('batch', () => savePhotoBatch(next, selected[0].id))
+    void openPhoto(selected[0])
+  }
+
+  const handleSaveReview = useCallback((review: SavedReview) => {
+    if (!editorId) return
+    const id = editorId
+    unsavedReviews.current.set(id, review)
+    setReports((current) => {
+      if (review.metrics) return { ...current, [id]: review.metrics }
+      if (!current[id]) return current
+      const next = { ...current }
+      delete next[id]
+      return next
+    })
+    void persist(id, () => savePhotoReview(id, review)).then((saved) => {
+      if (saved && unsavedReviews.current.get(id) === review) unsavedReviews.current.delete(id)
+    })
+  }, [editorId, persist])
+
+  const downloadBatch = async () => {
+    try {
+      const url = URL.createObjectURL(await createBatchZip(photos, reports, language))
+      const link = document.createElement('a')
+      link.href = url
+      link.download = 'lume-uv-reports.zip'
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
     } catch (cause) {
-      URL.revokeObjectURL(objectUrl)
-      setError(t.appError)
       reportFailure({
-        stage: 'upload-decode',
+        stage: 'batch-export',
         technicalMessage: cause instanceof Error ? cause.message : String(cause),
-        details: {
-          fileName: file.name,
-          mimeType: file.type || 'unknown',
-          fileSize: file.size,
-          lastModified: file.lastModified,
-          userAgent: navigator.userAgent,
-        },
+        details: {},
       })
     }
   }
 
   const backHome = () => {
+    setPhoto(null)
+    setEditorId(undefined)
+    setSavedReview(undefined)
     setScreen('home')
     setProgressStep(0)
   }
 
-  const chooseAnotherImage = () => {
-    setFailure(null)
-    setPhoto(null)
-    setScreen('home')
-    setProgressStep(0)
+  const clearBatch = async () => {
+    if (openingRef.current || pendingSaves || !window.confirm(t.confirmClearBatch)) return
+    openingRef.current = true
+    setOpening(true)
+    const cleared = await persist('clear', clearPhotoBatch)
+    if (cleared) {
+      setPhotos([])
+      setActiveId(undefined)
+      setReports({})
+      setSkippedFiles(0)
+      setStorageErrors([])
+      unsavedReviews.current.clear()
+    }
+    openingRef.current = false
+    setOpening(false)
+  }
+
+  const queue: PhotoQueueProps = {
+    photos, activeId, reports, busy: starting || opening, saving: pendingSaves > 0,
+    storageError: storageErrors.length > 0,
+    notice: skippedFiles ? t.skippedPhotos.replace('{count}', String(skippedFiles)) : undefined,
+    onOpen: openPhoto, onDownload: downloadBatch, onClear: clearBatch, t,
   }
 
   const content = screen === 'processing' && photo
     ? <ProcessingScreen photo={photo} t={t} onCancel={backHome} progressStep={progressStep} />
     : screen === 'workspace' && photo
-      ? <Workspace language={language} onLanguage={setLanguage} t={t} photo={photo} onBack={backHome} onFailure={reportFailure} />
-      : <Home language={language} onLanguage={setLanguage} t={t} onDemo={startDemo} onFile={selectFile} error={error} />
+      ? <Workspace key={photo.url} language={language} onLanguage={setLanguage} t={t} photo={photo} onBack={backHome} onFailure={reportFailure} queue={editorId ? queue : undefined} savedReview={savedReview} onSaveReview={editorId ? handleSaveReview : undefined} />
+      : <Home language={language} onLanguage={setLanguage} t={t} onDemo={startDemo} onFiles={selectFiles} queue={queue} error={error} />
 
   return (
     <>
       {content}
-      {failure && <PersistentErrorModal failure={failure} t={t} onChooseAnother={chooseAnotherImage} />}
+      {failure && <PersistentErrorModal failure={failure} t={t} onChooseAnother={() => setFailure(null)} />}
     </>
   )
 }
