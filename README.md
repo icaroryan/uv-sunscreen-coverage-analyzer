@@ -22,7 +22,7 @@ A bilingual, privacy-first UV sunscreen coverage visualizer. Lume UV turns a fac
 - Reviewer-triggered likely-glare exclusion that never silently counts a bright reflection as covered.
 - Overall estimate plus forehead, nose/philtrum, left-cheek, and right-cheek/chin breakdowns.
 - Per-image total face, eye, lip, other excluded, usable, applied, and gap areas in analysis pixels², plus applied percentage to two decimals.
-- Copy the report directly, or download TXT, JSON, or CSV. Each contains only the original filename and six requested measurements (total, eyes, lips, usable, applied, and applied percentage).
+- Copy the report directly or download it as TXT with the photo’s final extension replaced by `.txt`. The text includes the original filename, total area, eyes, lips, other exclusions, usable area, applied area, unapplied area, and applied percentage. JSON and CSV keep the six core measurements and the original filename.
 - Responsive desktop/mobile layouts and reduced-motion support.
 
 ## Run locally

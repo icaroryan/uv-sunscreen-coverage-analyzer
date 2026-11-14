@@ -2156,7 +2156,7 @@ export function ReportDrawer({ open, onClose, metrics, photo, language, t }: {
           <div><h2 id="report-title">{t.reportTitle}</h2></div>
           <button ref={closeButtonRef} className="icon-button" onClick={onClose} aria-label={t.close}><X size={20} /></button>
         </header>
-        <textarea ref={textRef} className="report-text" value={text} readOnly aria-label={t.reportText} spellCheck={false} />
+        <textarea ref={textRef} className="report-text" value={text} rows={10} readOnly aria-label={t.reportText} spellCheck={false} />
         <button className="copy-report" onClick={copy}><Copy size={18} />{t.copyReport}</button>
         {copyFailed && <p className="copy-fallback" role="alert">{t.copyReportFallback}</p>}
         <div className="simple-downloads">

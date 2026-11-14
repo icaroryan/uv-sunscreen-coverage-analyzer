@@ -28,7 +28,7 @@ Optional automatic mode retains Otsu thresholding and isolated-noise cleanup.
 
 Area Total is the pixel count inside the reviewed face before exclusions, not the whole photograph. Eye and lip areas are clipped to that face and counted once (eyes take priority over lips in an overlap). Other exclusions contain brows, nostrils, custom exclusions, and brushed artifacts, without double counting. Area Útil = Total − Eyes − Lips − Other exclusions; Applied + Gaps = Usable. Applied percentage = 100 × Applied / Usable, rounded to two decimal places (zero when Usable is zero).
 
-All areas use the oriented analysis grid, capped at 1400 pixels on the longest side, and are reported in pixels². They are not calibrated physical skin areas. The report preview, clipboard text, and TXT/JSON/CSV downloads contain only the original image name and six values: total, eyes, lips, usable, applied, and applied percentage. Pixel-area units are explicit. No image pixels, participant fields, timestamps, zone breakdowns, or technical settings are exported.
+All areas use the oriented analysis grid, capped at 1400 pixels on the longest side, and are reported in pixels². They are not calibrated physical skin areas. The report preview, clipboard text, and TXT download show the original image name, a blank line, and eight measurements: total, eyes, lips, other exclusions, usable, applied, unapplied, and applied percentage. The TXT filename replaces the original photo’s final extension with `.txt`. JSON and CSV keep the original image name and six core measurements: total, eyes, lips, usable, applied, and applied percentage. Pixel-area units are explicit. No image pixels, participant fields, timestamps, zone breakdowns, or technical settings are exported.
 
 ## Anatomy policy
 

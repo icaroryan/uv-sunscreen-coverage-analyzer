@@ -14,12 +14,12 @@ const props = {
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
 describe('copying the simplified report', () => {
-  it('copies exactly the visible seven-line report and confirms success', async () => {
+  it('copies exactly the visible report and confirms success', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
     render(<ReportDrawer {...props} />)
     const text = screen.getByRole('textbox', { name: 'Texto do relatório' }) as HTMLTextAreaElement
-    expect(text.value.split('\n')).toHaveLength(7)
+    expect(text.value).toContain('Nome: imagem.png\n\nÁrea Total:')
     expect(screen.queryByText('ID DO PARTICIPANTE')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Copiar relatório' }))
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(text.value))
