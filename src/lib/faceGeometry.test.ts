@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   SMOOTH_CONTOUR_SUBDIVISIONS,
   addCustomExclusion,
+  addTracedExclusion,
   contourControlIndices,
   contourPoints,
   contourAnchorStep,
@@ -30,6 +31,19 @@ const displacement = (before: NormalizedPoint[], after: NormalizedPoint[], index
 })
 
 describe('traced face contours', () => {
+  it('clips a drawn exclusion to the face and preserves previous exclusions', () => {
+    const geometry = createManualGeometry()
+    const beard = [{ x: .1, y: .58 }, { x: .9, y: .58 }, { x: .9, y: .88 }, { x: .1, y: .88 }]
+    const first = addTracedExclusion(geometry, beard, 400, 400)!
+    const second = addTracedExclusion(first, beard, 400, 400)!
+    expect(second.customExclusions.map((item) => item.id)).toEqual(['drawn-1', 'drawn-2'])
+    const { structuralMask, exclusionMap } = createFaceMasks(first, 400, 400)
+    expect(structuralMask[300 * 400 + 200]).toBe(3)
+    expect(exclusionMap[300 * 400 + 200]).toBe(3)
+    expect(structuralMask[300 * 400 + 20]).toBe(0)
+    expect(first.faceOval).toEqual(geometry.faceOval)
+  })
+
   it('moves the eye exclusion to the traced coordinates without changing its area category', () => {
     const geometry = createManualGeometry()
     const trace = [{ x: .36, y: .49 }, { x: .4, y: .48 }, { x: .44, y: .49 }, { x: .4, y: .51 }]

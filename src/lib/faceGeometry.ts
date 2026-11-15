@@ -415,6 +415,16 @@ export function replaceTracedContour(
   return next
 }
 
+export function addTracedExclusion(geometry: FaceGeometry, trace: NormalizedPoint[], width: number, height: number): FaceGeometry | null {
+  const traced = replaceTracedContour(geometry, 'faceOval', trace, width, height)
+  if (!traced) return null
+  const next = cloneFaceGeometry(geometry)
+  let index = 1
+  while (next.customExclusions.some((exclusion) => exclusion.id === `drawn-${index}`)) index += 1
+  next.customExclusions.push({ id: `drawn-${index}`, points: traced.faceOval })
+  return next
+}
+
 function simplifyTrace(points: NormalizedPoint[], tolerance: number) {
   const retained = new Set([0, points.length - 1])
   const segments = [[0, points.length - 1]]

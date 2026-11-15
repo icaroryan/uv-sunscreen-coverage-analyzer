@@ -67,6 +67,7 @@ import {
   EditableContourKey,
   FaceGeometry,
   addCustomExclusion,
+  addTracedExclusion,
   contourControlIndices,
   contourPoints,
   createFaceMasks,
@@ -1042,7 +1043,7 @@ function AnalysisStage({
   const [viewTransform, setViewTransform] = useState<ViewTransform>({ zoom: 1, panX: 0, panY: 0 })
   const [panMode, setPanMode] = useState(false)
   const [addPointMode, setAddPointMode] = useState(false)
-  const [traceTarget, setTraceTarget] = useState<ContourKey | null>(null)
+  const [traceTarget, setTraceTarget] = useState<ContourKey | 'custom' | null>(null)
   const [lastTraceTarget, setLastTraceTarget] = useState<ContourKey>('faceOval')
   const [brushCursor, setBrushCursor] = useState({ x: 0, y: 0, diameter: 0, visible: false })
   const [editorNotice, setEditorNotice] = useState('')
@@ -1373,18 +1374,20 @@ function AnalysisStage({
     recalculate(true)
   }
 
-  const startTrace = (target: ContourKey) => {
+  const startTrace = (target: ContourKey | 'custom') => {
     setAddPointMode(false)
     setPanMode(false)
     setEditorNotice('')
     setTraceTarget(target)
-    setLastTraceTarget(target)
+    if (target !== 'custom') setLastTraceTarget(target)
   }
 
   const finishTrace = (points: NormalizedPoint[]) => {
     const current = geometryRef.current
     if (!current || !traceTarget) return
-    const next = replaceTracedContour(current, traceTarget, points, imageDimensions.width, imageDimensions.height)
+    const next = traceTarget === 'custom'
+      ? addTracedExclusion(current, points, imageDimensions.width, imageDimensions.height)
+      : replaceTracedContour(current, traceTarget, points, imageDimensions.width, imageDimensions.height)
     if (!next) {
       setEditorNotice(t.invalidTrace)
       return
@@ -2079,8 +2082,9 @@ function AnalysisStage({
         {traceTarget ? (
           <div className="smart-boundary-tools trace-tools">
             <div className="smart-boundary-actions" role="group" aria-label={t.drawBoundary}>
-              <select aria-label={t.tracePart} value={traceTarget} onChange={(event) => startTrace(event.target.value as ContourKey)}>
+              <select aria-label={t.tracePart} value={traceTarget} onChange={(event) => startTrace(event.target.value as ContourKey | 'custom')}>
                 {BUILT_IN_CONTOURS.map((contour) => <option key={contour} value={contour}>{contourLabels[contour]}</option>)}
+                <option value="custom">{t.drawExclusion}</option>
               </select>
               <button onClick={() => { setTraceTarget(null); setEditorNotice('') }}><X size={15} />{t.cancelTrace}</button>
             </div>
@@ -2095,6 +2099,9 @@ function AnalysisStage({
               ><Check size={15} /><span>{t.confirmBoundary}</span></button>
               <button className="draw-boundary-tool" onClick={() => startTrace(lastTraceTarget)}>
                 <Paintbrush size={15} /><span>{t.drawBoundary}</span>
+              </button>
+              <button className="draw-boundary-tool" onClick={() => startTrace('custom')}>
+                <Eraser size={15} /><span>{t.drawExclusion}</span>
               </button>
               <button
                 onClick={resetBoundary}
@@ -2145,6 +2152,9 @@ function AnalysisStage({
       <div className={`tool-dock ${boundaryAccepted ? '' : 'is-locked'}`} aria-disabled={!boundaryAccepted}>
         <div className="tool-group">
           <span className="tool-label">{t.tools}</span>
+          <button className="tool-button" onClick={() => { adjustBoundary(); startTrace('custom') }} disabled={!boundaryAccepted}>
+            <Eraser size={18} /><span>{t.drawExclusion}</span>
+          </button>
           {toolOptions.map(([value, Icon, label]) => (
             <button
               key={value}
