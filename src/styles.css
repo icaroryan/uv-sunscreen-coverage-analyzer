@@ -2021,6 +2021,7 @@ a {
 }
 
 .trace-tools .smart-boundary-actions { flex-wrap: wrap; }
+.trace-progress { color: rgba(255, 255, 255, .72); font-size: 10px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .trace-tools select { color-scheme: dark; }
 .trace-tools option { background: #242531; }
 .smart-boundary-actions .draw-boundary-tool {

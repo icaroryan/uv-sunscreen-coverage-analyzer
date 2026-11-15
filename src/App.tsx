@@ -1395,8 +1395,12 @@ function AnalysisStage({
     beginGeometryEdit()
     updateGeometry(next)
     commitGeometry()
-    setTraceTarget(null)
-    setEditorNotice('')
+    const nextIndex = traceTarget === 'custom' ? -1 : BUILT_IN_CONTOURS.indexOf(traceTarget) + 1
+    if (nextIndex >= 0 && nextIndex < BUILT_IN_CONTOURS.length) startTrace(BUILT_IN_CONTOURS[nextIndex])
+    else {
+      setTraceTarget(null)
+      setEditorNotice('')
+    }
   }
 
   const applyGeometryAction = (transform: (current: FaceGeometry) => FaceGeometry) => {
@@ -2082,11 +2086,32 @@ function AnalysisStage({
         {traceTarget ? (
           <div className="smart-boundary-tools trace-tools">
             <div className="smart-boundary-actions" role="group" aria-label={t.drawBoundary}>
+              {traceTarget !== 'custom' && (
+                <button
+                  type="button"
+                  aria-label={t.previousPart}
+                  title={t.previousPart}
+                  disabled={BUILT_IN_CONTOURS.indexOf(traceTarget) === 0}
+                  onClick={() => startTrace(BUILT_IN_CONTOURS[BUILT_IN_CONTOURS.indexOf(traceTarget) - 1])}
+                ><ArrowLeft size={15} /></button>
+              )}
               <select aria-label={t.tracePart} value={traceTarget} onChange={(event) => startTrace(event.target.value as ContourKey | 'custom')}>
                 {BUILT_IN_CONTOURS.map((contour) => <option key={contour} value={contour}>{contourLabels[contour]}</option>)}
                 <option value="custom">{t.drawExclusion}</option>
               </select>
-              <button onClick={() => { setTraceTarget(null); setEditorNotice('') }}><X size={15} />{t.cancelTrace}</button>
+              {traceTarget !== 'custom' && (
+                <>
+                  <span className="trace-progress" aria-live="polite">{BUILT_IN_CONTOURS.indexOf(traceTarget) + 1} / {BUILT_IN_CONTOURS.length}</span>
+                  <button
+                    type="button"
+                    aria-label={t.nextPart}
+                    title={t.nextPart}
+                    disabled={BUILT_IN_CONTOURS.indexOf(traceTarget) === BUILT_IN_CONTOURS.length - 1}
+                    onClick={() => startTrace(BUILT_IN_CONTOURS[BUILT_IN_CONTOURS.indexOf(traceTarget) + 1])}
+                  ><ArrowRight size={15} /></button>
+                </>
+              )}
+              <button onClick={() => { setTraceTarget(null); setEditorNotice('') }}><Check size={15} />{t.finishTracing}</button>
             </div>
           </div>
         ) : editingBoundary && geometry && selectedFaceIndex !== null && (
