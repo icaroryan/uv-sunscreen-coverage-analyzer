@@ -193,7 +193,7 @@ export function assistPaintRegion(guide: AssistGuide, masks: AnalysisMasks, stro
 
 // A closed freehand outline is a deterministic way to specify a region when
 // appearance alone is ambiguous. Fill uses the same intrinsic pixel grid.
-export function fillPaintOutline(overrides: Int8Array, mask: Uint8Array, width: number, height: number, points: Array<{ x: number; y: number }>) {
+export function fillPaintOutline(overrides: Int8Array, mask: Uint8Array, width: number, height: number, points: Array<{ x: number; y: number }>, value: 1 | 2 = 1) {
   if (points.length < 3) return
   const minY = Math.max(0, Math.floor(points.reduce((value, p) => Math.min(value, p.y), height)))
   const maxY = Math.min(height - 1, Math.ceil(points.reduce((value, p) => Math.max(value, p.y), 0)))
@@ -207,7 +207,7 @@ export function fillPaintOutline(overrides: Int8Array, mask: Uint8Array, width: 
     for (let j = 0; j + 1 < hits.length; j += 2) {
       for (let x = Math.max(0, Math.ceil(hits[j] - .5)); x <= Math.min(width - 1, Math.floor(hits[j + 1] - .5)); x += 1) {
         const i = y * width + x
-        if (mask[i] === 1 && overrides[i] !== 3) overrides[i] = 1
+        if (mask[i] === 1 && overrides[i] !== 3) overrides[i] = value
       }
     }
   }

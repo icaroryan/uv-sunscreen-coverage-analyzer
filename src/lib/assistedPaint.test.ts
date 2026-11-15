@@ -91,6 +91,17 @@ describe('assisted region painting', () => {
 })
 
 describe('outline and fill', () => {
+  it('marks an outlined gap while preserving excluded pixels', () => {
+    const f = fixture(20, 20)
+    f.overrides.fill(1)
+    f.overrides[10 * 20 + 10] = 3
+    f.masks.structuralMask[9 * 20 + 9] = 3
+    fillPaintOutline(f.overrides, f.masks.structuralMask, 20, 20, [{ x: 4, y: 4 }, { x: 16, y: 4 }, { x: 16, y: 16 }, { x: 4, y: 16 }], 2)
+    expect(f.overrides[8 * 20 + 8]).toBe(2)
+    expect(f.overrides[10 * 20 + 10]).toBe(3)
+    expect(f.overrides[9 * 20 + 9]).toBe(1)
+    expect(f.overrides[2 * 20 + 2]).toBe(1)
+  })
   it('fills the closed interior, clips to facial skin, and preserves excluded artifacts', () => {
     const f = fixture(20, 20)
     f.masks.structuralMask[10 * 20 + 10] = 3

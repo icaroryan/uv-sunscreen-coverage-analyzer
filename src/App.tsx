@@ -104,7 +104,7 @@ import {
 
 type Screen = 'home' | 'processing' | 'workspace'
 type ViewMode = 'original' | 'split' | 'coverage'
-type BrushTool = 'covered' | 'gap' | 'exclude' | 'restore' | 'outline'
+type BrushTool = 'covered' | 'gap' | 'exclude' | 'restore' | 'outline' | 'outline-gap'
 
 interface GeometryReviewMeta {
   source: FaceGeometry['source']
@@ -1015,6 +1015,7 @@ function AnalysisStage({
   const analysisRef = useRef<AnalysisResult | null>(null)
   const overridesRef = useRef<Int8Array | null>(null)
   const strokeMaskRef = useRef<Int8Array | null>(null)
+  const outlineGapMaskRef = useRef<Uint8Array | null>(null)
   const outlinePointsRef = useRef<Array<{ x: number; y: number }>>([])
   const assistGuideRef = useRef<{ mask: Uint8Array; guide: ReturnType<typeof createAssistGuide> } | null>(null)
   const historyRef = useRef<Int8Array[]>([])
@@ -1561,10 +1562,11 @@ function AnalysisStage({
     const overrides = overridesRef.current
     const canvas = overlayCanvasRef.current
     if (!result || !overrides || !canvas) return
-    const radius = tool === 'outline' ? .5 : brushSize / 2
+    const outline = tool === 'outline' || tool === 'outline-gap'
+    const radius = outline ? .5 : brushSize / 2
     paintOverrideSegment(
       overrides,
-      result.structuralMask,
+      tool === 'outline-gap' ? outlineGapMaskRef.current ?? result.structuralMask : result.structuralMask,
       canvas.width,
       canvas.height,
       start.x,
@@ -1572,12 +1574,12 @@ function AnalysisStage({
       end.x,
       end.y,
       radius,
-      tool === 'outline' ? 1 : brushValue(),
+      tool === 'outline' ? 1 : tool === 'outline-gap' ? 2 : brushValue(),
     )
     if (mode === 'assisted' && tool === 'covered' && strokeMaskRef.current) {
       paintOverrideSegment(strokeMaskRef.current, result.structuralMask, canvas.width, canvas.height, start.x, start.y, end.x, end.y, radius, 1)
     }
-    if (tool === 'outline') outlinePointsRef.current.push(end)
+    if (outline) outlinePointsRef.current.push(end)
     refreshPaintPreview(start, end, radius)
   }
 
@@ -1620,6 +1622,10 @@ function AnalysisStage({
     futureRef.current = []
     setHistoryVersion((value) => value + 1)
     strokeMaskRef.current?.fill(-1)
+    if (tool === 'outline-gap' && masksRef.current) {
+      outlineGapMaskRef.current = masksRef.current.structuralMask.slice()
+      overridesRef.current.forEach((value, index) => { if (value === 3) outlineGapMaskRef.current![index] = 0 })
+    }
     outlinePointsRef.current = [point]
     drawingRef.current = true
     drawingPointerRef.current = event.pointerId
@@ -1649,8 +1655,8 @@ function AnalysisStage({
     const masks = masksRef.current
     const overrides = overridesRef.current
     if (image && masks && overrides) {
-      if (tool === 'outline') {
-        fillPaintOutline(overrides, masks.structuralMask, image.width, image.height, outlinePointsRef.current)
+      if (tool === 'outline' || tool === 'outline-gap') {
+        fillPaintOutline(overrides, masks.structuralMask, image.width, image.height, outlinePointsRef.current, tool === 'outline-gap' ? 2 : 1)
       } else if (mode === 'assisted' && tool === 'covered' && strokeMaskRef.current) {
         if (assistGuideRef.current?.mask !== masks.structuralMask) {
           assistGuideRef.current = { mask: masks.structuralMask, guide: createAssistGuide(image, masks) }
@@ -1862,6 +1868,22 @@ function AnalysisStage({
     recalculate(true)
   }
 
+  const markAllCovered = () => {
+    const overrides = overridesRef.current
+    const mask = masksRef.current?.structuralMask
+    if (!overrides || !mask) return
+    historyRef.current.push(snapshotPaint())
+    if (historyRef.current.length > 20) historyRef.current.shift()
+    futureRef.current = []
+    for (let index = 0; index < overrides.length; index += 1) {
+      if (mask[index] === 1 && overrides[index] !== 3) overrides[index] = 1
+    }
+    setHistoryVersion((value) => value + 1)
+    onTool('outline-gap')
+    onView('coverage')
+    recalculate(true)
+  }
+
   const toolOptions: Array<[BrushTool, typeof Paintbrush, string]> = [
     ['covered', Paintbrush, t.markCovered],
     ['gap', EyeOff, t.markGap],
@@ -1870,6 +1892,7 @@ function AnalysisStage({
   ]
 
   toolOptions.splice(1, 0, ['outline', MousePointer2, t.outlineFill])
+  toolOptions.splice(3, 0, ['outline-gap', MousePointer2, t.outlineGap])
 
   return (
     <section className="analysis-stage" aria-label={t.analysis}>
@@ -2164,7 +2187,7 @@ function AnalysisStage({
         )}
         {(editingBoundary || view !== 'original') && (
           <div className={`canvas-corner-label ${editingBoundary ? 'boundary-hint' : ''}`}><MousePointer2 size={13} />{
-            traceTarget ? t.traceHint : editingBoundary ? t.boundaryCanvasHint : view === 'split' ? t.compareHint : tool === 'outline' ? t.outlineHelp : mode === 'assisted' && tool === 'covered' ? t.assistCanvasHint : t.canvasHint
+            traceTarget ? t.traceHint : editingBoundary ? t.boundaryCanvasHint : view === 'split' ? t.compareHint : tool === 'outline' ? t.outlineHelp : tool === 'outline-gap' ? t.outlineGapHelp : mode === 'assisted' && tool === 'covered' ? t.assistCanvasHint : t.canvasHint
           }</div>
         )}
         <div className="canvas-legend">
@@ -2177,6 +2200,9 @@ function AnalysisStage({
       <div className={`tool-dock ${boundaryAccepted ? '' : 'is-locked'}`} aria-disabled={!boundaryAccepted}>
         <div className="tool-group">
           <span className="tool-label">{t.tools}</span>
+          <button className="tool-button" onClick={markAllCovered} disabled={!boundaryAccepted} title={t.markAllCoveredHint}>
+            <Check size={18} /><span>{t.markAllCovered}</span>
+          </button>
           <button className="tool-button" onClick={() => { adjustBoundary(); startTrace('custom') }} disabled={!boundaryAccepted}>
             <Eraser size={18} /><span>{t.drawExclusion}</span>
           </button>
