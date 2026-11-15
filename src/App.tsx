@@ -2471,9 +2471,9 @@ interface WorkspaceProps {
 
 function Workspace({ language, onLanguage, t, photo, onBack, onFailure, queue, savedReview, onSaveReview }: WorkspaceProps) {
   const [view, setView] = useState<ViewMode>('coverage')
-  const [tool, setTool] = useState<BrushTool>('covered')
+  const [tool, setTool] = useState<BrushTool>('outline')
   const [brushSize, setBrushSize] = useState(12)
-  const [mode, setMode] = useState<CoverageMode>(savedReview?.mode ?? 'assisted')
+  const [mode, setMode] = useState<CoverageMode>(savedReview?.mode ?? 'manual')
   const [assistReach, setAssistReach] = useState(24)
   const [showGaps, setShowGaps] = useState(false)
   const [outlineOnly, setOutlineOnly] = useState(false)
