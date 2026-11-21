@@ -1643,7 +1643,7 @@ a {
   pointer-events: auto;
 }
 
-.contour-handle-group:focus-visible {
+.contour-handle-group:focus {
   outline: none;
 }
 
