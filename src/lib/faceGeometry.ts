@@ -4,6 +4,8 @@ export interface NormalizedPoint {
   z?: number
   /** Reviewer-promoted dense knot. Coordinates are unchanged until it is dragged. */
   reviewControl?: true
+  /** Keep a corner sharp if rounding the trace would cross its edges. */
+  corner?: true
 }
 
 export type ContourKey =
@@ -86,7 +88,9 @@ export function sampleSmoothContour(
   subdivisions = SMOOTH_CONTOUR_SUBDIVISIONS,
   tension = SMOOTH_CONTOUR_TENSION,
 ) {
-  if (points.length < 3) return points.map((point) => ({ ...point }))
+  if (points.length < 3 || points.every((point) => point.corner)) {
+    return points.map((point) => ({ ...point }))
+  }
   const steps = Math.max(1, Math.floor(subdivisions))
   const tangentScale = (1 - Math.max(0, Math.min(1, tension))) / 2
   const sampled: NormalizedPoint[] = []
@@ -96,8 +100,10 @@ export function sampleSmoothContour(
     const p1 = points[index]
     const p2 = points[(index + 1) % points.length]
     const p3 = points[(index + 2) % points.length]
-    const tangent1 = { x: (p2.x - p0.x) * tangentScale, y: (p2.y - p0.y) * tangentScale }
-    const tangent2 = { x: (p3.x - p1.x) * tangentScale, y: (p3.y - p1.y) * tangentScale }
+    const scale1 = p1.corner ? 0 : tangentScale
+    const scale2 = p2.corner ? 0 : tangentScale
+    const tangent1 = { x: (p2.x - p0.x) * scale1, y: (p2.y - p0.y) * scale1 }
+    const tangent2 = { x: (p3.x - p1.x) * scale2, y: (p3.y - p1.y) * scale2 }
 
     for (let step = 0; step < steps; step += 1) {
       const t = step / steps
@@ -355,74 +361,109 @@ export function addCustomExclusion(
   id: string,
   sourcePoints: NormalizedPoint[],
 ) {
-  const points = simplifyDraftContour(sourcePoints).map((point) => ({
+  const trace = simplifyDraftContour(sourcePoints).map((point) => ({
     ...point,
     x: Math.max(0.002, Math.min(0.998, point.x)),
     y: Math.max(0.002, Math.min(0.998, point.y)),
     reviewControl: true as const,
   }))
-  if (points.length < 3 || geometry.customExclusions.some((exclusion) => exclusion.id === id)) {
-    return cloneFaceGeometry(geometry)
-  }
-  const key = `custom:${id}` as const
-  const candidate = cloneFaceGeometry(geometry)
-  candidate.customExclusions.push({ id, points })
-  return isTopologicallySafeContour(candidate, key, points, points)
-    ? geometryWithContour(candidate, key, points)
-    : cloneFaceGeometry(geometry)
+  const points = resolveClosedTrace(trace, 0.000002)
+  if (!points || geometry.customExclusions.some((exclusion) => exclusion.id === id)
+    || !overlapsFace(geometry, points)) return geometry
+  return { ...geometry, customExclusions: [...geometry.customExclusions, { id, points }] }
 }
 
 export function replaceTracedContour(
   geometry: FaceGeometry,
-  contour: ContourKey,
+  contour: EditableContourKey,
   trace: NormalizedPoint[],
   width: number,
   height: number,
 ): FaceGeometry | null {
-  if (trace.length < 3) return null
-  const pixels = trace.map(({ x, y }) => ({ x: x * width, y: y * height }))
-  const first = pixels[0]
-  const tolerance = contour === 'faceOval' ? 2 : 0.75
-  while (pixels.length > 3) {
-    const last = pixels[pixels.length - 1]
-    if (Math.hypot(last.x - first.x, last.y - first.y) > tolerance * 2) break
-    pixels.pop()
-  }
-  const points = simplifyTrace(pixels, tolerance).map(({ x, y }, index, knots) => ({
-    x: x / width,
-    y: y / height,
-    // Leave enough handles for local adjustment without covering the whole photo with them.
-    ...(knots.length < 12 || index % 2 === 0 ? { reviewControl: true as const } : {}),
-  }))
-  if (points.length < 3 || hasSelfIntersection(points)) return null
-  const curve = sampleSmoothContour(points)
-  const minArea = contour === 'faceOval' ? 36 : 4
-  if (polygonArea(curve) * width * height < minArea || hasSelfIntersection(curve)) return null
+  const points = prepareTrace(trace, width, height, contour === 'faceOval' ? 2 : 0.75, contour === 'faceOval' ? 36 : 4)
+  if (!points) return null
+  if (contour.startsWith('custom:') && (!contourPoints(geometry, contour).length || !overlapsFace(geometry, points))) return null
 
   // The old detection may be far from the image features. A redraw can be made in any order.
   const next = geometryWithContour(geometry, contour, points)
   if (contour === 'leftEyebrow' || contour === 'rightEyebrow') {
-    next.anchors.browY = (averagePoint(next.leftEyebrow).y + averagePoint(next.rightEyebrow).y) / 2 + 0.01
-  } else if (contour === 'leftNostril' || contour === 'rightNostril') {
+    const brows = [next.leftEyebrow, next.rightEyebrow].filter((brow) => brow.length).map(averagePoint)
+    next.anchors.browY = averagePoint(brows).y + 0.01
+  } else if ((contour === 'leftNostril' || contour === 'rightNostril') && next.leftNostril.length && next.rightNostril.length) {
     const left = averagePoint(next.leftNostril)
     const right = averagePoint(next.rightNostril)
     next.anchors.centerX = (left.x + right.x) / 2
     next.anchors.noseHalfWidth = Math.max(0.035, Math.abs(left.x - right.x) * 0.58)
   } else if (contour === 'lips') {
-    const eyeSpan = Math.abs(averagePoint(next.leftEye).x - averagePoint(next.rightEye).x)
+    const eyeSpan = next.leftEye.length && next.rightEye.length
+      ? Math.abs(averagePoint(next.leftEye).x - averagePoint(next.rightEye).x)
+      : 0
     next.anchors.mouthY = polygonBounds(points).maxY + eyeSpan * 0.09
   }
   return next
 }
 
 export function addTracedExclusion(geometry: FaceGeometry, trace: NormalizedPoint[], width: number, height: number): FaceGeometry | null {
-  const traced = replaceTracedContour(geometry, 'faceOval', trace, width, height)
-  if (!traced) return null
-  const next = cloneFaceGeometry(geometry)
+  const points = prepareTrace(trace, width, height, 2, 36)
+  if (!points || !overlapsFace(geometry, points)) return null
   let index = 1
-  while (next.customExclusions.some((exclusion) => exclusion.id === `drawn-${index}`)) index += 1
-  next.customExclusions.push({ id: `drawn-${index}`, points: traced.faceOval })
-  return next
+  while (geometry.customExclusions.some((exclusion) => exclusion.id === `drawn-${index}`)) index += 1
+  return { ...geometry, customExclusions: [...geometry.customExclusions, { id: `drawn-${index}`, points }] }
+}
+
+function prepareTrace(trace: NormalizedPoint[], width: number, height: number, tolerance: number, minArea: number) {
+  if (trace.length < 3) return null
+  const pixels = trace.map(({ x, y }) => ({ x: x * width, y: y * height }))
+  const first = pixels[0]
+  while (pixels.length > 3) {
+    const last = pixels[pixels.length - 1]
+    if (Math.hypot(last.x - first.x, last.y - first.y) > tolerance * 2) break
+    pixels.pop()
+  }
+  const points = simplifyTrace(pixels, tolerance).map(({ x, y }) => ({
+    x: x / width,
+    y: y / height,
+  }))
+  const resolved = resolveClosedTrace(points, minArea / (width * height))
+  return resolved?.map((point, index, knots) => ({
+    ...point,
+    // Leave enough handles for local adjustment without covering the whole photo with them.
+    ...(knots.length < 12 || index % 2 === 0 ? { reviewControl: true as const } : {}),
+  })) ?? null
+}
+
+function resolveClosedTrace(trace: NormalizedPoint[], minArea: number): NormalizedPoint[] | null {
+  const seen = new Set<string>()
+  const points = trace.filter(({ x, y }) => {
+    const key = `${x},${y}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return Number.isFinite(x) && Number.isFinite(y)
+  })
+  if (points.length < 3) return null
+  let crossing = findCrossing(points)
+  // Reconnect each crossing by reversing the intervening arc. This preserves
+  // the traced points and shortens the perimeter on each pass.
+  for (let pass = 0; crossing && pass < points.length * 2; pass += 1) {
+    const [first, second] = crossing
+    const arc = points.slice(first + 1, second + 1).reverse()
+    points.splice(first + 1, arc.length, ...arc)
+    crossing = findCrossing(points)
+  }
+  if (crossing || polygonArea(points) === 0) return null
+  const curve = sampleSmoothContour(points)
+  if (polygonArea(curve) >= minArea && !hasSelfIntersection(curve)) return points
+  return polygonArea(points) >= minArea ? points.map((point) => ({ ...point, corner: true })) : null
+}
+
+function overlapsFace(geometry: FaceGeometry, points: NormalizedPoint[]) {
+  const face = sampleSmoothContour(geometry.faceOval)
+  const exclusion = sampleSmoothContour(points)
+  return exclusion.some(({ x, y }) => pointInPolygon(x, y, face))
+    || face.some(({ x, y }) => pointInPolygon(x, y, exclusion))
+    || exclusion.some((a, index) => face.some((c, edge) => (
+      segmentsIntersect(a, exclusion[(index + 1) % exclusion.length], c, face[(edge + 1) % face.length])
+    )))
 }
 
 function simplifyTrace(points: NormalizedPoint[], tolerance: number) {
@@ -491,25 +532,12 @@ export function insertContourPoint(
   return geometryWithContour(geometry, contour, candidate)
 }
 
-export function removeContourPoint(
-  geometry: FaceGeometry,
-  contour: EditableContourKey,
-  pointIndex: number,
-) {
-  const points = contourPoints(geometry, contour)
-  if (pointIndex < 0 || pointIndex >= points.length) return cloneFaceGeometry(geometry)
-  if (contour.startsWith('custom:') && points.length <= 3) {
-    const next = cloneFaceGeometry(geometry)
+export function removeContour(geometry: FaceGeometry, contour: EditableContourKey) {
+  if (contour.startsWith('custom:')) {
     const id = contour.slice('custom:'.length)
-    next.customExclusions = next.customExclusions.filter((exclusion) => exclusion.id !== id)
-    return next
+    return { ...geometry, customExclusions: geometry.customExclusions.filter((exclusion) => exclusion.id !== id) }
   }
-  // Every visible point, including detector-provided anchors, is removable.
-  // Three points are the irreducible minimum for a closed filled contour.
-  if (points.length <= 3) return cloneFaceGeometry(geometry)
-  const candidate = points.filter((_, index) => index !== pointIndex).map((point) => ({ ...point }))
-  if (!isTopologicallySafeContour(geometry, contour, candidate, points)) return cloneFaceGeometry(geometry)
-  return geometryWithContour(geometry, contour, candidate)
+  return geometryWithContour(geometry, contour, [])
 }
 
 function simplifyDraftContour(points: NormalizedPoint[]) {
@@ -664,7 +692,7 @@ export function scaleFaceBoundary(geometry: FaceGeometry, scaleDelta = 0.025, im
 }
 
 export function extendForehead(geometry: FaceGeometry, strength = 0.05, imageAspect = 1) {
-  if (strength <= 0) return cloneFaceGeometry(geometry)
+  if (strength <= 0 || geometry.faceOval.length < 3) return cloneFaceGeometry(geometry)
   const points = geometry.faceOval
   const aspect = Math.max(0.1, imageAspect)
   const isotropic = toIsotropic(points, aspect)
@@ -889,7 +917,6 @@ function isTopologicallySafeContour(
       geometry.rightEyebrow,
       geometry.leftNostril,
       geometry.rightNostril,
-      ...geometry.customExclusions.map((exclusion) => exclusion.points),
     ]
     return features.flatMap((points) => sampleSmoothContour(points)).every((point) => (
       pointInPolygon(point.x, point.y, curve)
@@ -897,6 +924,7 @@ function isTopologicallySafeContour(
     ))
   }
 
+  if (contour.startsWith('custom:')) return true
   const faceCurve = sampleSmoothContour(geometry.faceOval)
   return curve.every((point) => (
     pointInPolygon(point.x, point.y, faceCurve)
@@ -947,7 +975,6 @@ function isSafeContourReplacement(
       geometry.rightEyebrow,
       geometry.leftNostril,
       geometry.rightNostril,
-      ...geometry.customExclusions.map((exclusion) => exclusion.points),
     ]
       .flatMap((points) => sampleSmoothContour(points))
     return featureCurves.every((point) => (
@@ -955,6 +982,7 @@ function isSafeContourReplacement(
       && pointInPolygon(point.x, point.y, candidate)
     ))
   }
+  if (contour.startsWith('custom:')) return true
   const faceCurve = sampleSmoothContour(geometry.faceOval)
   return candidateCurve.every((point) => (
     pointInPolygon(point.x, point.y, faceCurve)
@@ -963,16 +991,19 @@ function isSafeContourReplacement(
 }
 
 function hasSelfIntersection(points: NormalizedPoint[]) {
+  return findCrossing(points) !== null
+}
+
+function findCrossing(points: NormalizedPoint[]): [number, number] | null {
   for (let first = 0; first < points.length; first += 1) {
     const firstNext = (first + 1) % points.length
     for (let second = first + 1; second < points.length; second += 1) {
       const secondNext = (second + 1) % points.length
-      if (first === second || firstNext === second || secondNext === first) continue
-      if (first === 0 && secondNext === 0) continue
-      if (segmentsIntersect(points[first], points[firstNext], points[second], points[secondNext])) return true
+      if (firstNext === second || secondNext === first) continue
+      if (segmentsIntersect(points[first], points[firstNext], points[second], points[secondNext])) return [first, second]
     }
   }
-  return false
+  return null
 }
 
 function segmentsIntersect(a: NormalizedPoint, b: NormalizedPoint, c: NormalizedPoint, d: NormalizedPoint) {

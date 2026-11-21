@@ -15,7 +15,7 @@ import {
   pointInPolygon,
   polygonArea,
   promoteContourHandle,
-  removeContourPoint,
+  removeContour,
   replaceTracedContour,
   sampleSmoothContour,
   scaleFaceBoundary,
@@ -44,6 +44,24 @@ describe('traced face contours', () => {
     expect(first.faceOval).toEqual(geometry.faceOval)
   })
 
+  it('replaces only the selected custom exclusion and lets smart add reach the facial edge', () => {
+    const geometry = createManualGeometry()
+    const beard = [{ x: .1, y: .65 }, { x: .9, y: .65 }, { x: .9, y: .93 }, { x: .1, y: .93 }]
+    const withBeard = addCustomExclusion(geometry, 'beard', beard)
+    const withOtherExclusion = addTracedExclusion(withBeard, [
+      { x: .34, y: .55 }, { x: .4, y: .55 }, { x: .38, y: .6 },
+    ], 400, 400)!
+    const replaced = replaceTracedContour(withOtherExclusion, 'custom:beard', beard.map((point) => ({ ...point, y: point.y + .04 })), 400, 400)!
+    const { structuralMask } = createFaceMasks(replaced, 400, 400)
+    expect(replaced.customExclusions.map((exclusion) => exclusion.id)).toEqual(['beard', 'drawn-1'])
+    expect(replaced.customExclusions[1]).toEqual(withOtherExclusion.customExclusions[1])
+    const row = structuralMask.subarray(300 * 400, 301 * 400)
+    const firstFacePixel = row.findIndex((pixel) => pixel !== 0)
+    expect(firstFacePixel).toBeGreaterThan(40)
+    expect(row[firstFacePixel]).toBe(3)
+    expect(row[firstFacePixel - 1]).toBe(0)
+  })
+
   it('moves the eye exclusion to the traced coordinates without changing its area category', () => {
     const geometry = createManualGeometry()
     const trace = [{ x: .36, y: .49 }, { x: .4, y: .48 }, { x: .44, y: .49 }, { x: .4, y: .51 }]
@@ -67,10 +85,13 @@ describe('traced face contours', () => {
     expect(next.leftEye).toEqual(geometry.leftEye)
   })
 
-  it('rejects crossing loops and line strokes', () => {
+  it('reconnects crossing edges and rejects a stroke with no enclosed area', () => {
     const geometry = createManualGeometry()
     const a = { x: .35, y: .44 }, b = { x: .45, y: .47 }, c = { x: .35, y: .47 }, d = { x: .45, y: .44 }
-    expect(replaceTracedContour(geometry, 'leftEye', [a, b, c, d], 400, 400)).toBeNull()
+    const next = replaceTracedContour(geometry, 'leftEye', [a, b, c, d], 400, 400)!
+    expect(next.leftEye.map(({ x, y }) => ({ x, y }))).toEqual(expect.arrayContaining([a, b, c, d]))
+    expect(pointInPolygon(.4, .455, sampleSmoothContour(next.leftEye))).toBe(true)
+    expect(next.rightEye).toEqual(geometry.rightEye)
     expect(replaceTracedContour(geometry, 'leftEye', [a, d, { x: .48, y: .44 }], 400, 400)).toBeNull()
   })
 })
@@ -248,34 +269,32 @@ describe('smart face contour deformation', () => {
     expect(geometry.customExclusions).toHaveLength(0)
   })
 
-  it('inserts on a custom edge and deletes detected or custom points safely', () => {
+  it('inserts on a custom edge and deletes only the selected contour', () => {
     const geometry = addCustomExclusion(createManualGeometry(), 'review', [
       { x: 0.57, y: 0.53 },
       { x: 0.64, y: 0.53 },
       { x: 0.64, y: 0.59 },
       { x: 0.57, y: 0.59 },
     ])
-    geometry.leftEye = geometry.leftEye.filter((_, index) => index % 4 === 0)
     const inserted = insertContourPoint(geometry, 'custom:review', { x: 0.605, y: 0.53 })
-    const shortenedEye = removeContourPoint(inserted, 'leftEye', 0)
-    const shortenedCustom = removeContourPoint(shortenedEye, 'custom:review', 1)
+    const removedEye = removeContour(inserted, 'leftEye')
+    const removedCustom = removeContour(removedEye, 'custom:review')
 
     expect(contourPoints(inserted, 'custom:review')).toHaveLength(5)
-    expect(geometry.leftEye).toHaveLength(4)
-    expect(shortenedEye.leftEye).toHaveLength(3)
-    expect(contourPoints(shortenedCustom, 'custom:review')).toHaveLength(4)
-    expectFeaturesInsideFace(shortenedCustom)
+    expect(removedEye.leftEye).toHaveLength(0)
+    expect(removedEye.customExclusions).toEqual(inserted.customExclusions)
+    expect(removedCustom.customExclusions).toHaveLength(0)
+    expect(removedCustom.faceOval).toEqual(geometry.faceOval)
+    expect(removedCustom.rightEye).toEqual(geometry.rightEye)
+    expectFeaturesInsideFace(removedCustom)
   })
 
-  it('removes a three-point custom exclusion when any of its points is deleted', () => {
-    const geometry = addCustomExclusion(createManualGeometry(), 'triangle', [
-      { x: 0.45, y: 0.52 },
-      { x: 0.5, y: 0.48 },
-      { x: 0.55, y: 0.52 },
-    ])
-    const removed = removeContourPoint(geometry, 'custom:triangle', 1)
-    expect(geometry.customExclusions).toHaveLength(1)
-    expect(removed.customExclusions).toHaveLength(0)
+  it('allows removing the face boundary while retaining facial features for the next outline', () => {
+    const geometry = createManualGeometry()
+    const removed = removeContour(geometry, 'faceOval')
+    expect(removed.faceOval).toHaveLength(0)
+    expect(removed.leftEye).toEqual(geometry.leftEye)
+    expect(createFaceMasks(removed, 40, 40).structuralMask.every((pixel) => pixel === 0)).toBe(true)
   })
 
   it('moves only the selected outer anchor and reconnects hidden seam points smoothly', () => {

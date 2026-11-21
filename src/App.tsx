@@ -38,9 +38,12 @@ import {
   ChangeEvent,
   DragEvent,
   KeyboardEvent as ReactKeyboardEvent,
+  memo,
   PointerEvent as ReactPointerEvent,
   useCallback,
   useEffect,
+  useId,
+  useImperativeHandle,
   useRef,
   useState,
 } from 'react'
@@ -79,7 +82,7 @@ import {
   nearestPromotableContourPoint,
   polygonBounds,
   promoteContourHandle,
-  removeContourPoint,
+  removeContour,
   replaceTracedContour,
   sampleSmoothContour,
   scaleFaceBoundary,
@@ -483,6 +486,43 @@ const cloneGeometry = (geometry: FaceGeometry) => ({
   quality: { ...geometry.quality, issues: [...geometry.quality.issues] },
 })
 
+const contourPath = (points: NormalizedPoint[], width: number, height: number) => points.length
+  ? `M ${sampleSmoothContour(points).map((point) => `${point.x * width} ${point.y * height}`).join(' L ')} Z`
+  : ''
+
+const isUndoShortcut = (event: Pick<KeyboardEvent, 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'key'>) => (
+  (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'z'
+)
+
+const ContourPaths = memo(function ContourPaths({ geometry, width, height, hidden }: {
+  geometry: FaceGeometry
+  width: number
+  height: number
+  hidden?: EditableContourKey | 'custom'
+}) {
+  const faceClipId = useId()
+  const outline = contourPath(geometry.faceOval, width, height)
+  return (
+    <>
+      <defs><clipPath id={faceClipId}><path d={outline} /></clipPath></defs>
+      {hidden !== 'faceOval' && <path className="face-contour" d={outline} />}
+      {editableContourKeys(geometry).filter((contour) => contour !== 'faceOval' && contour !== hidden).map((contour) => {
+        const custom = contour.startsWith('custom:')
+        const points = contourPoints(geometry, contour)
+        if (!points.length) return null
+        return (
+          <path
+            className={`feature-contour ${custom ? 'custom-exclusion' : ''}`}
+            clipPath={custom ? `url(#${faceClipId})` : undefined}
+            d={contourPath(points, width, height)}
+            key={contour}
+          />
+        )
+      })}
+    </>
+  )
+})
+
 function ContourLayer({
   width,
   height,
@@ -500,7 +540,7 @@ function ContourLayer({
   adjustPointLabel,
   contourLabels,
   pointKeyboardHint,
-  removePointLabel,
+  removeContourLabel,
   draftExclusionHint,
   customExclusionLabel,
 }: {
@@ -520,7 +560,7 @@ function ContourLayer({
   adjustPointLabel: string
   contourLabels: Record<ContourKey, string>
   pointKeyboardHint: string
-  removePointLabel: string
+  removeContourLabel: string
   draftExclusionHint: string
   customExclusionLabel: string
 }) {
@@ -547,9 +587,7 @@ function ContourLayer({
   } | null>(null)
   const exclusionIdRef = useRef(0)
   const svgRef = useRef<SVGSVGElement>(null)
-  const path = (points: FaceGeometry['faceOval']) => points.length
-    ? `M ${sampleSmoothContour(points).map((point) => `${point.x * width} ${point.y * height}`).join(' L ')} Z`
-    : ''
+  const path = (points: NormalizedPoint[]) => contourPath(points, width, height)
   const toNormalized = (event: ReactPointerEvent<SVGElement>) => {
     const rect = svgRef.current?.getBoundingClientRect()
     if (!rect) return null
@@ -565,10 +603,15 @@ function ContourLayer({
 
   const finishDraftExclusion = (points = draftExclusion) => {
     if (!geometry || points.length < 3) return
-    exclusionIdRef.current += 1
-    const id = `review-${exclusionIdRef.current}`
+    let id: string
+    do {
+      exclusionIdRef.current += 1
+      id = `review-${exclusionIdRef.current}`
+    } while (geometry.customExclusions.some((exclusion) => exclusion.id === id))
+    const next = addCustomExclusion(geometry, id, points)
+    if (next === geometry) return
     onBeginEdit()
-    onGeometry(addCustomExclusion(geometry, id, points))
+    onGeometry(next)
     onCommit()
     setDraftExclusion([])
   }
@@ -633,13 +676,14 @@ function ContourLayer({
   const startDrag = (
     contour: EditableContourKey,
     index: number,
-    event: ReactPointerEvent<SVGElement>,
+    event: ReactPointerEvent<SVGGElement>,
   ) => {
     const point = toNormalized(event)
-    if (!point || !geometry) return
+    if (event.button !== 0 || !point || !geometry) return
     event.preventDefault()
     event.stopPropagation()
     setSelectedHandle({ contour, index })
+    event.currentTarget.focus({ preventScroll: true })
     svgRef.current?.setPointerCapture(event.pointerId)
     dragRef.current = {
       contour,
@@ -660,9 +704,11 @@ function ContourLayer({
   const nudgeHandle = (contour: EditableContourKey, index: number, event: ReactKeyboardEvent<SVGGElement>) => {
     if ((event.key === 'Delete' || event.key === 'Backspace') && geometry) {
       event.preventDefault()
+      if (dragRef.current) return
       setSelectedHandle(null)
+      svgRef.current?.focus({ preventScroll: true })
       onBeginEdit()
-      onGeometry(removeContourPoint(geometry, contour, index))
+      onGeometry(removeContour(geometry, contour))
       onCommit()
       return
     }
@@ -714,6 +760,7 @@ function ContourLayer({
     }
 
     const points = [...draftExclusion, point]
+    svgRef.current?.focus({ preventScroll: true })
     smartGestureRef.current = { pointerId: event.pointerId, points, moved: false }
     setDraftExclusion(points)
     svgRef.current?.setPointerCapture(event.pointerId)
@@ -763,7 +810,6 @@ function ContourLayer({
   })
 
   const contours = geometry ? editableContourKeys(geometry) : []
-  const featureContours = contours.filter((contour) => contour !== 'faceOval')
 
   return (
     <svg
@@ -771,6 +817,12 @@ function ContourLayer({
       className={`contour-layer ${editing ? 'is-editing' : ''} ${addPointMode ? 'is-adding-points' : ''} ${selectedFaceIndex === null ? 'is-selecting' : ''}`}
       viewBox={`0 0 ${width} ${height}`}
       preserveAspectRatio="none"
+      tabIndex={editing ? -1 : undefined}
+      onKeyDown={(event) => {
+        if (!draftExclusion.length || !isUndoShortcut(event)) return
+        event.preventDefault()
+        if (!smartGestureRef.current) setDraftExclusion((points) => points.slice(0, -1))
+      }}
       onPointerDown={startSmartGesture}
       onPointerMove={(event) => { if (!moveSmartGesture(event)) moveHandle(event) }}
       onPointerUp={(event) => { if (!finishSmartGesture(event)) finishHandle(event) }}
@@ -805,10 +857,7 @@ function ContourLayer({
         <>
           {editing && <rect className="contour-smart-surface" x="0" y="0" width={width} height={height} />}
           {editing && dragVisual && <path className="contour-ghost" d={path(dragVisual.points)} />}
-          <path className="face-contour" d={path(geometry.faceOval)} />
-          {featureContours.map((contour) => (
-            <path className={`feature-contour ${contour.startsWith('custom:') ? 'custom-exclusion' : ''}`} d={path(contourPoints(geometry, contour))} key={`feature-${contour}`} />
-          ))}
+          <ContourPaths geometry={geometry} width={width} height={height} />
           {editing && contours.map((contour) => (
             <path
               className={`contour-add-hit ${addPointMode ? 'is-active' : ''}`}
@@ -841,7 +890,7 @@ function ContourLayer({
                 role="button"
                 tabIndex={0}
                 aria-label={`${adjustPointLabel}: ${contourLabel(contour)} ${controls.indexOf(index) + 1} / ${controls.length}`}
-                aria-description={`${pointKeyboardHint} ${removePointLabel}`}
+                aria-description={`${pointKeyboardHint} ${removeContourLabel}`}
                 aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight Shift+ArrowUp Shift+ArrowDown Shift+ArrowLeft Shift+ArrowRight Delete Backspace"
                 onPointerDown={(event) => startDrag(contour, index, event)}
                 onKeyDown={(event) => nudgeHandle(contour, index, event)}
@@ -871,32 +920,51 @@ function ContourLayer({
   )
 }
 
-function ContourTrace({ width, height, label, onFinish }: {
+interface ContourTraceActions {
+  submit: () => void
+  undoDraft: () => boolean
+}
+
+function ContourTrace({ width, height, label, geometry, target, onFinish, onClose, ref }: {
   width: number
   height: number
   label: string
+  geometry: FaceGeometry | null
+  target: EditableContourKey | 'custom'
   onFinish: (points: NormalizedPoint[]) => void
+  onClose: () => void
+  ref: React.Ref<ContourTraceActions>
 }) {
   const pointsRef = useRef<NormalizedPoint[]>([])
   const gestureRef = useRef<{ pointerId: number; moved: boolean } | null>(null)
   const [points, setPoints] = useState<NormalizedPoint[]>([])
 
-  const append = (point: NormalizedPoint) => {
-    pointsRef.current = [...pointsRef.current, point]
-    setPoints(pointsRef.current)
+  const updateDraft = (next: NormalizedPoint[]) => {
+    pointsRef.current = next
+    setPoints(next)
   }
+  const append = (point: NormalizedPoint) => updateDraft([...pointsRef.current, point])
 
   const pointAt = (event: ReactPointerEvent<SVGSVGElement>, rect: DOMRect) => ({
     x: Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)),
     y: Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)),
   })
 
-  const finish = () => {
-    const trace = pointsRef.current
-    pointsRef.current = []
-    setPoints([])
-    onFinish(trace)
-  }
+  const finish = () => onFinish(pointsRef.current)
+
+  useImperativeHandle(ref, () => ({
+    submit() {
+      if (gestureRef.current) return
+      if (pointsRef.current.length) finish()
+      else onClose()
+    },
+    undoDraft() {
+      if (gestureRef.current) return true
+      if (!pointsRef.current.length) return false
+      updateDraft(pointsRef.current.slice(0, -1))
+      return true
+    },
+  }))
 
   return (
     <svg
@@ -949,11 +1017,10 @@ function ContourTrace({ width, height, label, onFinish }: {
       onLostPointerCapture={(event) => {
         if (gestureRef.current?.pointerId !== event.pointerId) return
         gestureRef.current = null
-        pointsRef.current = []
-        setPoints([])
       }}
     >
       <rect className="contour-smart-surface" width={width} height={height} />
+      {geometry && <ContourPaths geometry={geometry} width={width} height={height} hidden={points.length ? target : undefined} />}
       {points.length > 0 && (
         <g className="draft-exclusion" aria-hidden="true">
           <polyline points={points.map((point) => `${point.x * width},${point.y * height}`).join(' ')} />
@@ -1044,7 +1111,9 @@ function AnalysisStage({
   const [viewTransform, setViewTransform] = useState<ViewTransform>({ zoom: 1, panX: 0, panY: 0 })
   const [panMode, setPanMode] = useState(false)
   const [addPointMode, setAddPointMode] = useState(false)
-  const [traceTarget, setTraceTarget] = useState<ContourKey | 'custom' | null>(null)
+  const [traceTarget, setTraceTarget] = useState<EditableContourKey | 'custom' | null>(null)
+  const tracePartIndex = BUILT_IN_CONTOURS.findIndex((contour) => contour === traceTarget)
+  const traceRef = useRef<ContourTraceActions>(null)
   const [lastTraceTarget, setLastTraceTarget] = useState<ContourKey>('faceOval')
   const [brushCursor, setBrushCursor] = useState({ x: 0, y: 0, diameter: 0, visible: false })
   const [editorNotice, setEditorNotice] = useState('')
@@ -1060,7 +1129,8 @@ function AnalysisStage({
   const [editingBoundary, setEditingBoundary] = useState(false)
   const [manuallyEdited, setManuallyEdited] = useState(false)
   const lightingAdjusted = display.brightness !== DEFAULT_LIGHTING.brightness || display.contrast !== DEFAULT_LIGHTING.contrast
-  const contoursVisible = !boundaryAccepted || display.showContours
+  const contoursVisible = Boolean(traceTarget) || !boundaryAccepted || display.showContours
+  const hasFaceBoundary = Boolean(geometry && geometry.faceOval.length >= 3)
   const contourLabels: Record<ContourKey, string> = {
     faceOval: t.contourFace,
     leftEye: t.contourLeftEye,
@@ -1375,12 +1445,17 @@ function AnalysisStage({
     recalculate(true)
   }
 
-  const startTrace = (target: ContourKey | 'custom') => {
+  const startTrace = (target: EditableContourKey | 'custom') => {
     setAddPointMode(false)
     setPanMode(false)
     setEditorNotice('')
     setTraceTarget(target)
-    if (target !== 'custom') setLastTraceTarget(target)
+    if (target !== 'custom' && !target.startsWith('custom:')) setLastTraceTarget(target as ContourKey)
+  }
+
+  const closeTrace = () => {
+    setTraceTarget(null)
+    setEditorNotice('')
   }
 
   const finishTrace = (points: NormalizedPoint[]) => {
@@ -1395,13 +1470,15 @@ function AnalysisStage({
     }
     beginGeometryEdit()
     updateGeometry(next)
+    setEditingBoundary(true)
     commitGeometry()
-    const nextIndex = traceTarget === 'custom' ? -1 : BUILT_IN_CONTOURS.indexOf(traceTarget) + 1
-    if (nextIndex >= 0 && nextIndex < BUILT_IN_CONTOURS.length) startTrace(BUILT_IN_CONTOURS[nextIndex])
-    else {
-      setTraceTarget(null)
+    const completedPart = BUILT_IN_CONTOURS[tracePartIndex]
+    if (completedPart) setLastTraceTarget(completedPart)
+    const nextPart = completedPart && BUILT_IN_CONTOURS[tracePartIndex + 1]
+    if (nextPart) {
+      setTraceTarget(nextPart)
       setEditorNotice('')
-    }
+    } else closeTrace()
   }
 
   const applyGeometryAction = (transform: (current: FaceGeometry) => FaceGeometry) => {
@@ -1446,7 +1523,7 @@ function AnalysisStage({
 
   const acceptBoundary = () => {
     const current = geometryRef.current
-    if (!current || selectedFaceIndex === null) return
+    if (!current || current.faceOval.length < 3 || selectedFaceIndex === null || traceTarget) return
     masksRef.current = createFaceMasks(current, imageDimensions.width, imageDimensions.height)
     acceptedRef.current = true
     setBoundaryAccepted(true)
@@ -1613,7 +1690,7 @@ function AnalysisStage({
   }
 
   const startDrawing = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (view !== 'coverage' || !overridesRef.current || !boundaryAccepted || editingBoundary) return
+    if (view !== 'coverage' || !overridesRef.current || !boundaryAccepted || editingBoundary || traceTarget) return
     const point = toCanvasPoint(event.clientX, event.clientY)
     if (!point) return
     event.currentTarget.setPointerCapture(event.pointerId)
@@ -1791,20 +1868,36 @@ function AnalysisStage({
     recalculate(true)
   }
 
+  const undo = () => {
+    const previous = historyRef.current.pop()
+    if (!previous || !overridesRef.current) return
+    futureRef.current.push(snapshotPaint())
+    overridesRef.current = previous
+    setHistoryVersion((value) => value + 1)
+    recalculate(true)
+  }
+
   useEffect(() => {
     const isTypingTarget = (target: EventTarget | null) => target instanceof HTMLInputElement
       || target instanceof HTMLTextAreaElement
-      || target instanceof HTMLSelectElement
       || (target instanceof HTMLElement && target.isContentEditable)
     const keyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.defaultPrevented) return
       if (event.key === 'Escape') {
-        if (traceTarget) setEditorNotice('')
-        setTraceTarget(null)
+        if (traceTarget) closeTrace()
         setAddPointMode(false)
         setPanMode(false)
         return
       }
       if (isTypingTarget(event.target)) return
+      if (isUndoShortcut(event)) {
+        event.preventDefault()
+        if (traceRef.current?.undoDraft() || geometryEditActiveRef.current || drawingRef.current) return
+        if (editingBoundary || traceTarget) undoGeometry()
+        else if (boundaryAccepted) undo()
+        return
+      }
+      if (event.target instanceof HTMLSelectElement) return
       if (event.code === 'Space') {
         if (event.target instanceof Element && event.target.closest('button, summary')) return
         spacePressedRef.current = true
@@ -1829,7 +1922,7 @@ function AnalysisStage({
       window.removeEventListener('keydown', keyDown)
       window.removeEventListener('keyup', keyUp)
     }
-  }, [boundaryAccepted, brushSize, onBrushSize, onTool, traceTarget, viewTransform.zoom])
+  })
 
   useEffect(() => {
     if (!editorNotice) return
@@ -1840,15 +1933,6 @@ function AnalysisStage({
   useEffect(() => {
     if (viewTransform.zoom <= 1 && panMode) setPanMode(false)
   }, [panMode, viewTransform.zoom])
-
-  const undo = () => {
-    const previous = historyRef.current.pop()
-    if (!previous || !overridesRef.current) return
-    futureRef.current.push(snapshotPaint())
-    overridesRef.current = previous
-    setHistoryVersion((value) => value + 1)
-    recalculate(true)
-  }
 
   const redo = () => {
     const next = futureRef.current.pop()
@@ -1983,7 +2067,7 @@ function AnalysisStage({
                   ? t.multipleFacesBody.replace('{count}', String(candidates.length))
                   : boundaryAccepted
                     ? t.boundaryConfirmedBody
-                    : editingBoundary ? t.dragNodesHint : t.reviewBoundaryBody}
+                    : !hasFaceBoundary ? t.drawFaceRequired : editingBoundary ? t.dragNodesHint : t.reviewBoundaryBody}
             </span>
           </div>
           {selectedFaceIndex !== null && geometry && detectionStatus !== 'loading' && (
@@ -1991,7 +2075,7 @@ function AnalysisStage({
               {boundaryAccepted ? (
                 <button onClick={adjustBoundary}><Move size={15} />{t.adjustBoundary}</button>
               ) : (
-                <button className="confirm-boundary" onClick={acceptBoundary}><Check size={15} />{t.confirmBoundary}</button>
+                <button className="confirm-boundary" onClick={acceptBoundary} disabled={!hasFaceBoundary || Boolean(traceTarget)}><Check size={15} />{t.confirmBoundary}</button>
               )}
               <button className="boundary-reset" onClick={resetBoundary} title={t.resetBoundary} aria-label={t.resetBoundary}><RotateCcw size={15} /></button>
             </div>
@@ -2040,7 +2124,17 @@ function AnalysisStage({
               style={{ clipPath: view === 'split' ? `inset(0 ${100 - splitPosition}% 0 0)` : undefined }}
             />
             {traceTarget ? (
-              <ContourTrace key={traceTarget} width={imageDimensions.width} height={imageDimensions.height} label={t.traceSurface} onFinish={finishTrace} />
+              <ContourTrace
+                key={traceTarget}
+                ref={traceRef}
+                width={imageDimensions.width}
+                height={imageDimensions.height}
+                label={t.traceSurface}
+                geometry={geometry}
+                target={traceTarget}
+                onFinish={finishTrace}
+                onClose={closeTrace}
+              />
             ) : detectionStatus !== 'loading' && (
               <ContourLayer
                 width={imageDimensions.width}
@@ -2059,7 +2153,7 @@ function AnalysisStage({
                 adjustPointLabel={t.adjustPoint}
                 contourLabels={contourLabels}
                 pointKeyboardHint={t.pointKeyboardHint}
-                removePointLabel={t.removePointHint}
+                removeContourLabel={t.removeContourHint}
                 draftExclusionHint={t.draftExclusionHint}
                 customExclusionLabel={t.contourCustomExclusion}
               />
@@ -2109,32 +2203,35 @@ function AnalysisStage({
         {traceTarget ? (
           <div className="smart-boundary-tools trace-tools">
             <div className="smart-boundary-actions" role="group" aria-label={t.drawBoundary}>
-              {traceTarget !== 'custom' && (
+              {tracePartIndex >= 0 && (
                 <button
                   type="button"
                   aria-label={t.previousPart}
                   title={t.previousPart}
-                  disabled={BUILT_IN_CONTOURS.indexOf(traceTarget) === 0}
-                  onClick={() => startTrace(BUILT_IN_CONTOURS[BUILT_IN_CONTOURS.indexOf(traceTarget) - 1])}
+                  disabled={tracePartIndex === 0}
+                  onClick={() => startTrace(BUILT_IN_CONTOURS[tracePartIndex - 1])}
                 ><ArrowLeft size={15} /></button>
               )}
-              <select aria-label={t.tracePart} value={traceTarget} onChange={(event) => startTrace(event.target.value as ContourKey | 'custom')}>
+              <select aria-label={t.tracePart} value={traceTarget} onChange={(event) => startTrace(event.target.value as EditableContourKey | 'custom')}>
                 {BUILT_IN_CONTOURS.map((contour) => <option key={contour} value={contour}>{contourLabels[contour]}</option>)}
-                <option value="custom">{t.drawExclusion}</option>
+                <option value="custom">{t.newExclusion}</option>
+                {geometry?.customExclusions.map(({ id }, index) => (
+                  <option key={id} value={`custom:${id}`}>{t.contourCustomExclusion} {index + 1}</option>
+                ))}
               </select>
-              {traceTarget !== 'custom' && (
+              {tracePartIndex >= 0 && (
                 <>
-                  <span className="trace-progress" aria-live="polite">{BUILT_IN_CONTOURS.indexOf(traceTarget) + 1} / {BUILT_IN_CONTOURS.length}</span>
+                  <span className="trace-progress" aria-live="polite">{tracePartIndex + 1} / {BUILT_IN_CONTOURS.length}</span>
                   <button
                     type="button"
                     aria-label={t.nextPart}
                     title={t.nextPart}
-                    disabled={BUILT_IN_CONTOURS.indexOf(traceTarget) === BUILT_IN_CONTOURS.length - 1}
-                    onClick={() => startTrace(BUILT_IN_CONTOURS[BUILT_IN_CONTOURS.indexOf(traceTarget) + 1])}
+                    disabled={tracePartIndex === BUILT_IN_CONTOURS.length - 1}
+                    onClick={() => startTrace(BUILT_IN_CONTOURS[tracePartIndex + 1])}
                   ><ArrowRight size={15} /></button>
                 </>
               )}
-              <button onClick={() => { setTraceTarget(null); setEditorNotice('') }}><Check size={15} />{t.finishTracing}</button>
+              <button onClick={() => traceRef.current?.submit()}><Check size={15} />{t.finishTracing}</button>
             </div>
           </div>
         ) : editingBoundary && geometry && selectedFaceIndex !== null && (
@@ -2144,8 +2241,9 @@ function AnalysisStage({
               <button
                 className="boundary-confirm-tool"
                 onClick={acceptBoundary}
+                disabled={!hasFaceBoundary}
               ><Check size={15} /><span>{t.confirmBoundary}</span></button>
-              <button className="draw-boundary-tool" onClick={() => startTrace(lastTraceTarget)}>
+              <button className="draw-boundary-tool" onClick={() => startTrace(hasFaceBoundary ? lastTraceTarget : 'faceOval')}>
                 <Paintbrush size={15} /><span>{t.drawBoundary}</span>
               </button>
               <button className="draw-boundary-tool" onClick={() => startTrace('custom')}>
@@ -2166,18 +2264,22 @@ function AnalysisStage({
               <button
                 onClick={() => applyGeometryAction((current) => extendForehead(current, 0.03, imageDimensions.width / Math.max(1, imageDimensions.height)))}
                 title={t.extendForeheadHint}
+                disabled={!hasFaceBoundary}
               ><MoveUp size={15} /><span>{t.extendForehead}</span></button>
               <button
                 onClick={() => applyGeometryAction((current) => scaleFaceBoundary(current, 0.015, imageDimensions.width / Math.max(1, imageDimensions.height)))}
                 title={t.expandBoundaryHint}
+                disabled={!hasFaceBoundary}
               ><Plus size={15} /><span>{t.expandBoundary}</span></button>
               <button
                 onClick={() => applyGeometryAction((current) => scaleFaceBoundary(current, -0.015, imageDimensions.width / Math.max(1, imageDimensions.height)))}
                 title={t.contractBoundaryHint}
+                disabled={!hasFaceBoundary}
               ><Minus size={15} /><span>{t.contractBoundary}</span></button>
               <button
                 onClick={() => applyGeometryAction((current) => smoothFaceBoundary(current, 0.65, imageDimensions.width / Math.max(1, imageDimensions.height)))}
                 title={t.smoothBoundaryHint}
+                disabled={!hasFaceBoundary}
               ><Sparkles size={15} /><span>{t.smoothBoundary}</span></button>
               <span className="smart-boundary-divider" aria-hidden="true" />
               <button onClick={undoGeometry} disabled={!geometryHistoryRef.current.length} title={t.boundaryUndo} aria-label={t.boundaryUndo}><Undo2 size={16} /></button>
@@ -2185,7 +2287,7 @@ function AnalysisStage({
             </div>
           </div>
         )}
-        {(editingBoundary || view !== 'original') && (
+        {(traceTarget || editingBoundary || view !== 'original') && (
           <div className={`canvas-corner-label ${editingBoundary ? 'boundary-hint' : ''}`}><MousePointer2 size={13} />{
             traceTarget ? t.traceHint : editingBoundary ? t.boundaryCanvasHint : view === 'split' ? t.compareHint : tool === 'outline' ? t.outlineHelp : tool === 'outline-gap' ? t.outlineGapHelp : mode === 'assisted' && tool === 'covered' ? t.assistCanvasHint : t.canvasHint
           }</div>
@@ -2203,7 +2305,7 @@ function AnalysisStage({
           <button className="tool-button" onClick={markAllCovered} disabled={!boundaryAccepted} title={t.markAllCoveredHint}>
             <Check size={18} /><span>{t.markAllCovered}</span>
           </button>
-          <button className="tool-button" onClick={() => { adjustBoundary(); startTrace('custom') }} disabled={!boundaryAccepted}>
+          <button className="tool-button" onClick={() => startTrace('custom')} disabled={!boundaryAccepted || Boolean(traceTarget)}>
             <Eraser size={18} /><span>{t.drawExclusion}</span>
           </button>
           {toolOptions.map(([value, Icon, label]) => (
